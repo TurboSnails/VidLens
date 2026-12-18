@@ -103,3 +103,12 @@ uv run pytest -m "network or slow" tests/canary -rs    # 真实平台巡检（�
 ```
 
 **定时巡检与依赖升级**：GitHub Actions 每周一用真实 YouTube / X 视频跑一遍 下载 → 转写 → 抽帧（`.github/workflows/canary.yml`，也可在 Actions 页手动运行）。定时巡检失败会自动开 issue，恢复后自动关闭。Dependabot 每天检查 yt-dlp 新版并开升级 PR，PR 上会跑同一套巡检，通过后再合并。
+
+GitHub 的服务器 IP 几乎总会被 YouTube 人机验证拦下，所以 CI 巡检里 YouTube 用例通常是“跳过”。要真正覆盖 YouTube，可在自己的 Mac 上安装本机巡检（每周一 10:30，在单独的 main 克隆里运行，不碰你的工作目录；失败时发系统通知并开 GitHub issue）：
+
+```bash
+scripts/canary/install-local-canary.sh install     # 安装（需已登录 gh）
+scripts/canary/install-local-canary.sh run         # 立即跑一次
+scripts/canary/install-local-canary.sh status      # 查看上次结果
+scripts/canary/install-local-canary.sh uninstall   # 卸载
+```

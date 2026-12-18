@@ -6,11 +6,13 @@
     uv run pytest -m network tests/canary -v -rs
 
 YouTube 对数据中心 IP 常触发人机验证，这种情况记为 skip（结果不确定），
-不算平台失效；其他任何错误都算失败。
+不算平台失效；其他任何错误都算失败。本机巡检设置 VIDLENS_CANARY_STRICT_YOUTUBE=1，
+人机验证重试后仍失败也算失败（见 scripts/canary/）。
 """
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -69,7 +71,11 @@ def _youtube_download(settings: Settings, dest: Path) -> tuple[VideoMeta, Downlo
                 raise
             last = exc
     assert last is not None
-    pytest.skip(f"YouTube 连续 {len(BOT_CHECK_WAITS_S)} 次人机验证，结果不确定：{last.message}")
+    reason = f"YouTube 连续 {len(BOT_CHECK_WAITS_S)} 次人机验证：{last.message}"
+    if os.environ.get("VIDLENS_CANARY_STRICT_YOUTUBE") == "1":
+        # 本机巡检（住宅网络）几乎不会连续触发，出现即视为异常
+        pytest.fail(reason)
+    pytest.skip(f"{reason}（数据中心 IP 常见，结果不确定）")
 
 
 def _resolve_and_download(
