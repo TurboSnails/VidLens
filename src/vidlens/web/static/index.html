@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VidLens 视镜</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <h1>VidLens 视镜</h1>
+    <p class="tagline">粘贴 YouTube / X 视频链接，自动生成分析文档</p>
+  </header>
+
+  <div id="health-banner" class="health-banner hidden"></div>
+
+  <main class="main">
+    <!-- 提交区 -->
+    <section class="submit-section">
+      <label for="url-input" class="label">视频链接或分享文案</label>
+      <textarea
+        id="url-input"
+        class="url-input"
+        rows="3"
+        placeholder="粘贴 YouTube 或 X（Twitter）视频链接、或包含链接的分享文案…"
+      ></textarea>
+      <div id="submit-error" class="submit-error hidden"></div>
+      <button id="submit-btn" class="btn btn-primary">开始分析</button>
+    </section>
+
+    <!-- 任务列表 -->
+    <section class="jobs-section">
+      <h2>最近任务</h2>
+      <div id="jobs-list" class="jobs-list">
+        <p class="empty-hint">暂无任务</p>
+      </div>
+    </section>
+
+    <!-- 任务详情 -->
+    <section id="job-detail" class="job-detail hidden">
+      <div class="detail-header">
+        <h2>任务详情</h2>
+        <button id="close-detail" class="btn btn-sm">关闭</button>
+      </div>
+      <div id="detail-content"></div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
