@@ -38,6 +38,25 @@
 - **WHEN** 已有未关闭的巡检失败 issue，巡检通过
 - **THEN** 评论“已恢复”并关闭该 issue
 
+### Requirement: 本机定时巡检
+系统 SHALL 提供在用户 Mac 上安装每周定时巡检的脚本：每次在独立的 main 克隆中更新到最新 origin/main 后运行同一套巡检，YouTube 人机验证在重试后仍失败时 SHALL 判为失败（不跳过）；失败时 SHALL 发系统通知，并在 GitHub 开独立于 CI 巡检的 issue（已存在则追加评论），之后通过时 SHALL 评论并关闭该 issue。巡检 SHALL NOT 修改用户的工作目录或当前分支。
+
+#### Scenario: 本机巡检通过
+- **WHEN** 定时任务触发且 YouTube、X 样例均成功
+- **THEN** 不发通知，已有的本机巡检失败 issue 被评论并关闭
+
+#### Scenario: 本机 YouTube 人机验证
+- **WHEN** 本机巡检中 YouTube 重试 3 次后仍为人机验证
+- **THEN** 巡检判为失败，发系统通知并开（或追加）本机巡检失败 issue
+
+#### Scenario: 无法更新巡检克隆
+- **WHEN** 拉取 origin/main 失败（如断网）
+- **THEN** 本次不运行测试，记录错误日志并发系统通知
+
+#### Scenario: 不影响用户工作区
+- **WHEN** 用户的仓库工作目录处于其他分支或有未提交改动
+- **THEN** 巡检只使用自己的克隆，用户工作目录不变
+
 ### Requirement: yt-dlp 自动升级 PR
 系统 SHALL 每天检查 yt-dlp 新版本，有新版时自动开升级 PR，该 PR SHALL 触发常规 CI 与真实平台巡检；系统不自动合并。
 
