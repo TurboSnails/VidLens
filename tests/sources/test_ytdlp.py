@@ -25,7 +25,11 @@ def _make_link(
 
 
 class FakeYDL:
-    """模拟 YoutubeDL 的上下文管理器。"""
+    """模拟 YoutubeDL 的上下文管理器。
+
+    extract_info(url, download=True) 会调用 self.download([url])，
+    这样测试只需 override download 即可同时覆盖下载行为。
+    """
 
     def __init__(self, info: dict[str, Any] | None = None, raise_exc: Exception | None = None):
         self._info = info
@@ -34,7 +38,10 @@ class FakeYDL:
         self.download_called_with: list[str] = []
 
     def extract_info(self, url: str, download: bool = True) -> dict[str, Any] | None:
-        if self._raise_exc:
+        if download:
+            # 触发 download 副作用（创建文件、触发 hook 等）
+            self.download([url])
+        elif self._raise_exc:
             raise self._raise_exc
         return self._info
 
@@ -488,6 +495,298 @@ class TestSecurity:
         extractors = opts_captured[0]["allowed_extractors"]
         assert extractors != ["default"], "应限制到具体平台提取器"
         assert "youtube" in extractors
+
+    def test_no_handler_raises_unsupported_url(self) -> None:
+        """Issue 3: _base_opts 找不到平台处理器时抛 UNSUPPORTED_URL，不退回 ['default']"""
+        # 通过伪造 Platform 枚举值来触发无处理器情况
+        from vidlens.errors import ErrorCode, VidLensError
+        from vidlens.models import Platform, ResolvedLink
+
+        opts_captured: list[dict] = []
+
+        def factory(opts: dict) -> FakeYDL:
+            opts_captured.append(opts)
+            return FakeYDL(info={"id": "abc"})
+
+        settings = Settings()
+        source = YtDlpSource(settings=settings, ydl_factory=factory)
+
+        # 构造一个没有注册处理器的平台链接
+        link = ResolvedLink(url="https://www.youtube.com/watch?v=abc", platform=Platform.DOUYIN)
+        with pytest.raises(VidLensError) as exc_info:
+            source.resolve(link)
+        assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
+        # factory 不应被调用
+        assert not opts_captured, "找不到处理器时不应构造 yt-dlp"
+
+
+# ---------------------------------------------------------------------------
+# Issue 2: YouTube 人机校验消息
+# ---------------------------------------------------------------------------
+
+
+class TestBotDetection:
+    def _make_download_error(self, msg: str) -> Exception:
+        import yt_dlp.utils as u
+
+        return u.DownloadError(msg)
+
+    def test_bot_detection_message_specific(self) -> None:
+        """Issue 2: 'confirm you're not a bot' → LOGIN_REQUIRED，特定中文说明"""
+        exc = self._make_download_error(
+            "Sign in to confirm you're not a bot. This helps protect our community."
+        )
+        source, _ = _make_source(raise_exc=exc)
+        with pytest.raises(VidLensError) as exc_info:
+            source.resolve(_make_link())
+        err = exc_info.value
+        assert err.code == ErrorCode.LOGIN_REQUIRED
+        # 说明应提及人机验证，而非通用登录
+        assert "人机验证" in err.message
+        assert "VIDLENS_COOKIES_FROM_BROWSER" in err.message
+
+    def test_bot_detection_ranked_before_generic_signin(self) -> None:
+        """Issue 2: 机器人验证消息优先于通用 sign in 匹配"""
+        exc = self._make_download_error("Sign in to confirm you're not a bot")
+        source, _ = _make_source(raise_exc=exc)
+        with pytest.raises(VidLensError) as exc_info:
+            source.resolve(_make_link())
+        # 人机验证说明比通用登录说明更具体
+        assert "人机验证" in exc_info.value.message
+
+
+# ---------------------------------------------------------------------------
+# Issue 4: 字幕下载失败降级重试
+# ---------------------------------------------------------------------------
+
+
+class TestSubtitleFallback:
+    def test_subtitle_error_retries_without_subtitles(self, tmp_path: Path) -> None:
+        """Issue 4: 字幕下载失败时降级为无字幕重试，返回空字幕列表"""
+        import yt_dlp.utils as u
+
+        call_count = [0]
+        opts_list: list[dict] = []
+
+        def fake_factory(opts: dict) -> FakeYDL:
+            opts_list.append(opts)
+            call_count[0] += 1
+            ydl = FakeYDL(info={})
+
+            def _download(urls: list[str]) -> None:
+                # 第一次调用时模拟字幕下载失败
+                if call_count[0] == 1:
+                    raise u.DownloadError("ERROR: unable to download subtitle: HTTP Error 429")
+                # 第二次（无字幕重试）：写出视频文件
+                (tmp_path / "video.mp4").write_bytes(b"fake")
+
+            ydl.download = _download  # type: ignore[method-assign]
+            return ydl
+
+        settings = Settings()
+        source = YtDlpSource(settings=settings, ydl_factory=fake_factory)
+        from vidlens.models import VideoMeta
+
+        meta = VideoMeta(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            platform=Platform.YOUTUBE,
+        )
+        cancel = CancelToken()
+        result = source.download(meta, tmp_path, lambda f, m: None, cancel)
+
+        # 重试了 2 次
+        assert call_count[0] == 2
+        # 第二次选项中 writesubtitles=False
+        assert opts_list[1].get("writesubtitles") is False
+        # 返回结果无字幕
+        assert result.subtitle_paths == []
+
+    def test_non_subtitle_error_not_retried(self, tmp_path: Path) -> None:
+        """Issue 4: 非字幕错误不触发重试"""
+        import yt_dlp.utils as u
+
+        call_count = [0]
+
+        def fake_factory(opts: dict) -> FakeYDL:
+            call_count[0] += 1
+            ydl = FakeYDL(info={})
+            ydl.download = lambda urls: (_ for _ in ()).throw(  # type: ignore[method-assign]
+                u.DownloadError("Video unavailable")
+            )
+            return ydl
+
+        settings = Settings()
+        source = YtDlpSource(settings=settings, ydl_factory=fake_factory)
+        from vidlens.models import VideoMeta
+
+        meta = VideoMeta(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            platform=Platform.YOUTUBE,
+        )
+        cancel = CancelToken()
+        with pytest.raises(VidLensError) as exc_info:
+            source.download(meta, tmp_path, lambda f, m: None, cancel)
+        assert exc_info.value.code == ErrorCode.VIDEO_UNAVAILABLE
+        assert call_count[0] == 1  # 只调用一次，不重试
+
+
+# ---------------------------------------------------------------------------
+# Issue 5: 从 requested_downloads 获取实际文件路径
+# ---------------------------------------------------------------------------
+
+
+class TestFilepathFromRequestedDownloads:
+    def test_filepath_from_requested_downloads(self, tmp_path: Path) -> None:
+        """Issue 5: 优先从 requested_downloads[0]['filepath'] 获取实际文件路径"""
+        actual_file = tmp_path / "video.mkv"
+        actual_file.write_bytes(b"fake mkv")
+
+        def fake_factory(opts: dict) -> FakeYDL:
+            ydl = FakeYDL(
+                info={
+                    "requested_downloads": [{"filepath": str(actual_file)}],
+                }
+            )
+
+            def _download(urls: list[str]) -> None:
+                pass  # 文件已预先创建
+
+            ydl.download = _download  # type: ignore[method-assign]
+            return ydl
+
+        settings = Settings()
+        source = YtDlpSource(settings=settings, ydl_factory=fake_factory)
+        from vidlens.models import VideoMeta
+
+        meta = VideoMeta(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            platform=Platform.YOUTUBE,
+        )
+        cancel = CancelToken()
+        result = source.download(meta, tmp_path, lambda f, m: None, cancel)
+
+        assert result.video_path == actual_file.resolve()
+
+    def test_glob_fallback_excludes_vtt_and_frags(self, tmp_path: Path) -> None:
+        """Issue 5: glob 兜底只选视频扩展名，排除 .vtt 和分片"""
+        (tmp_path / "video.mp4").write_bytes(b"fake")
+        (tmp_path / "video.en.vtt").write_bytes(b"WEBVTT\n")
+        (tmp_path / "video.f140.mp4").write_bytes(b"frag")
+
+        def fake_factory(opts: dict) -> FakeYDL:
+            # requested_downloads 不含 filepath
+            ydl = FakeYDL(info={"requested_downloads": [{}]})
+            ydl.download = lambda urls: None  # type: ignore[method-assign]
+            return ydl
+
+        settings = Settings()
+        source = YtDlpSource(settings=settings, ydl_factory=fake_factory)
+        from vidlens.models import VideoMeta
+
+        meta = VideoMeta(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            platform=Platform.YOUTUBE,
+        )
+        cancel = CancelToken()
+        result = source.download(meta, tmp_path, lambda f, m: None, cancel)
+
+        # 只选 video.mp4，不选 vtt 或分片
+        assert result.video_path.name == "video.mp4"
+
+
+# ---------------------------------------------------------------------------
+# Issue 6: X 提取器名称
+# ---------------------------------------------------------------------------
+
+
+class TestXExtractorNames:
+    def test_x_extractor_names_are_correct_ie_names(self) -> None:
+        """Issue 6: X 处理器的 extractor_names 使用正确的 IE_NAME（小写冒号格式）"""
+        import yt_dlp
+
+        from vidlens.models import Platform
+        from vidlens.sources.base import get_handler
+
+        handler = get_handler(Platform.X)
+        assert handler is not None
+
+        # 验证实际 yt-dlp 能加载这些提取器
+        ydl = yt_dlp.YoutubeDL({"allowed_extractors": handler.extractor_names})
+        loaded_names = set(ydl._ies.keys())
+        # 至少 Twitter（主提取器）被加载
+        assert "Twitter" in loaded_names, f"Twitter 提取器未加载，已加载: {loaded_names}"
+
+    def test_x_no_invalid_extractor_names(self) -> None:
+        """Issue 6: X 处理器不含旧格式的无效提取器名（TwitterBroadcast / TwitterShortenerIE）"""
+        from vidlens.models import Platform
+        from vidlens.sources.base import get_handler
+
+        handler = get_handler(Platform.X)
+        assert handler is not None
+        # 旧格式名（大驼峰，非 IE_NAME）不应出现
+        assert "TwitterBroadcast" not in handler.extractor_names
+        assert "TwitterShortenerIE" not in handler.extractor_names
+
+
+# ---------------------------------------------------------------------------
+# Issue 7: 字幕下载 hook 不影响视频进度
+# ---------------------------------------------------------------------------
+
+
+class TestProgressExcludesSubtitles:
+    def test_subtitle_hook_not_counted_in_progress(self, tmp_path: Path) -> None:
+        """Issue 7: 字幕下载 hook 不影响视频进度，进度不会过早到顶"""
+        (tmp_path / "video.mp4").write_bytes(b"fake")
+        hooks_captured: list[Any] = []
+        progress_values: list[float] = []
+
+        def fake_factory(opts: dict) -> FakeYDL:
+            hooks_captured.extend(opts.get("progress_hooks", []))
+            ydl = FakeYDL(info={})
+
+            def _download(urls: list[str]) -> None:
+                hook = hooks_captured[0] if hooks_captured else None
+                if not hook:
+                    return
+                # 模拟：先触发字幕 hook（不应计入进度）
+                hook(
+                    {
+                        "status": "downloading",
+                        "filename": str(tmp_path / "video.en.vtt"),
+                        "downloaded_bytes": 1000,
+                        "total_bytes": 1000,
+                    }
+                )
+                hook({"status": "finished", "filename": str(tmp_path / "video.en.vtt")})
+                # 再触发视频 hook
+                hook(
+                    {
+                        "status": "downloading",
+                        "filename": str(tmp_path / "video.mp4"),
+                        "downloaded_bytes": 500,
+                        "total_bytes": 1000,
+                    }
+                )
+
+            ydl.download = _download  # type: ignore[method-assign]
+            return ydl
+
+        settings = Settings()
+        source = YtDlpSource(settings=settings, ydl_factory=fake_factory)
+        from vidlens.models import VideoMeta
+
+        meta = VideoMeta(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            platform=Platform.YOUTUBE,
+        )
+        cancel = CancelToken()
+        source.download(meta, tmp_path, lambda f, m: progress_values.append(f), cancel)
+
+        # 字幕 hook 后进度不应已经到达 1.0（否则视频下载阶段会没有进度更新空间）
+        # 视频下载 50% 时，进度应 < 1.0
+        assert any(0 < v < 1.0 for v in progress_values), (
+            f"期望有 0~1.0 之间的进度值，实际: {progress_values}"
+        )
 
 
 # ---------------------------------------------------------------------------

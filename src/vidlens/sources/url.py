@@ -26,23 +26,31 @@ _URL_RE = re.compile(
 # 末尾需剔除的 ASCII 标点（右括号、引号、句号等），中文标点已由正则边界截断
 _TRAILING_PUNCT = re.compile(r"[)\]}>\"'.,:;!?]+$")
 
-# 已知未支持平台的域名 → Platform 映射
-_UNSUPPORTED_DOMAINS: dict[str, Platform] = {
+# 已知未支持平台：(基础域名, Platform)
+# 匹配规则：host == 基础域名  OR  host.endswith('.' + 基础域名)
+# 覆盖子域（www.douyin.com、m.bilibili.com 等），同时不误判 evil-douyin.com。
+# 微信视频号只限 channels.weixin.qq.com 及其子域（不要把整个 weixin.qq.com 当视频号）。
+_UNSUPPORTED_BASE_DOMAINS: list[tuple[str, Platform]] = [
     # 抖音
-    "douyin.com": Platform.DOUYIN,
-    "v.douyin.com": Platform.DOUYIN,
-    "iesdouyin.com": Platform.DOUYIN,
-    # 微信视频号
-    "channels.weixin.qq.com": Platform.WEIXIN_CHANNELS,
+    ("douyin.com", Platform.DOUYIN),
+    ("iesdouyin.com", Platform.DOUYIN),
+    # 微信视频号（精确：channels.weixin.qq.com，不含 weixin.qq.com）
+    ("channels.weixin.qq.com", Platform.WEIXIN_CHANNELS),
     # B 站
-    "bilibili.com": Platform.BILIBILI,
-    "www.bilibili.com": Platform.BILIBILI,
-    "b23.tv": Platform.BILIBILI,
+    ("bilibili.com", Platform.BILIBILI),
+    ("b23.tv", Platform.BILIBILI),
     # 小红书
-    "xiaohongshu.com": Platform.XIAOHONGSHU,
-    "www.xiaohongshu.com": Platform.XIAOHONGSHU,
-    "xhslink.com": Platform.XIAOHONGSHU,
-}
+    ("xiaohongshu.com", Platform.XIAOHONGSHU),
+    ("xhslink.com", Platform.XIAOHONGSHU),
+]
+
+
+def _match_unsupported(host: str) -> Platform | None:
+    """返回主机名对应的已知未支持平台，匹配精确域名或其子域；不匹配返回 None。"""
+    for base, platform in _UNSUPPORTED_BASE_DOMAINS:
+        if host == base or host.endswith("." + base):
+            return platform
+    return None
 
 
 def _extract_urls(text: str) -> list[str]:
@@ -86,9 +94,10 @@ def parse_input(text: str) -> ResolvedLink:
     for url in urls:
         host = _hostname(url)
 
-        # 检查已知未支持平台
-        if host in _UNSUPPORTED_DOMAINS:
-            platform = _UNSUPPORTED_DOMAINS[host]
+        # 检查已知未支持平台（支持子域名匹配）
+        _unsupported = _match_unsupported(host)
+        if _unsupported is not None:
+            platform = _unsupported
             name = PLATFORM_NAMES[platform]
             raise VidLensError(
                 ErrorCode.PLATFORM_NOT_SUPPORTED_YET,
