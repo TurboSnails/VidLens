@@ -46,7 +46,18 @@ jobs:
       - name: yt-dlp version
         run: uv run yt-dlp --version
       - name: Canary tests
-        run: uv run pytest -m "network or slow" -v -rs
+        shell: bash # 显式 bash 才会带 pipefail，tee 不吞掉 pytest 的退出码
+        run: uv run pytest -m "network or slow" -v -rs 2>&1 | tee pytest.log
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### 巡检结果（${{ matrix.os }}）"
+            echo '```'
+            grep -E "^(tests/.*(PASSED|FAILED|SKIPPED|ERROR)|SKIPPED \[|=+ .* in )" pytest.log || echo "无测试输出"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # 只对定时 / 手动运行报告：失败时开（或追加到）一个 issue，恢复后自动关闭
   report:

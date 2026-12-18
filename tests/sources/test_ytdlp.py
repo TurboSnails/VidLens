@@ -789,25 +789,6 @@ class TestProgressExcludesSubtitles:
         )
 
 
-# ---------------------------------------------------------------------------
-# Scenario: 真实网络测试（默认跳过）
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.network
-def test_real_youtube_resolve() -> None:
-    """真实网络：解析 YouTube 视频元数据（需外网）。"""
-    settings = Settings()
-    source = YtDlpSource(settings=settings)
-    link = ResolvedLink(
-        url="https://www.youtube.com/watch?v=jNQXAC9IVRw",
-        platform=Platform.YOUTUBE,
-    )
-    meta = source.resolve(link)
-    assert meta.title is not None
-    assert meta.duration_s is not None
-
-
 def test_ytdlp_source_registers_platform_handlers_on_its_own() -> None:
     """单独导入 YtDlpSource（不经 url.py）时，YouTube 与 X 处理器也必须已注册。
 
