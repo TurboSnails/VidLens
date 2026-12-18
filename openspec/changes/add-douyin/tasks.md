@@ -15,5 +15,5 @@
 
 - [x] 3.1 [infra] 门禁：ruff、format、mypy strict、pytest、`node --check`。依赖：2.x。
 - [x] 3.2 [web] 浏览器验收：粘贴抖音样例链接跑到 AI 分析阶段（有凭据时跑完）；粘贴 `live.douyin.com` 链接被拒；截图存 `evidence/`。依赖：3.1。
-- [ ] 3.3 [infra] PR 巡检在 GitHub 托管机器上的抖音结果；如稳定失败按 design D7 处理。依赖：3.1。
-- [ ] 3.4 [infra] 独立 Reviewer（≠ Implementer）按 Spec 与 Standards 两轴审查，修复后复审；写 `verification.md`。依赖：3.2。
+- [x] 3.3 [infra] PR 巡检在 GitHub 托管机器上的抖音结果；如稳定失败按 design D7 处理。依赖：3.1。
+- [x] 3.4 [infra] 独立 Reviewer（≠ Implementer）按 Spec 与 Standards 两轴审查，修复后复审；写 `verification.md`。依赖：3.2。
