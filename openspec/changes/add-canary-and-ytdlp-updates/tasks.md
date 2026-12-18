@@ -8,4 +8,4 @@
 
 - [x] 2.1 [infra] 巡检测试支持 `VIDLENS_CANARY_STRICT_YOUTUBE=1`（人机验证重试后判失败），附离线单测；验收：`tests/canary/test_canary_logic.py` 通过。
 - [x] 2.2 [infra] `scripts/canary/local-canary.sh`（跑巡检、通知、开 / 关 issue、日志轮转）与 `install-local-canary.sh`（install / run / status / uninstall，launchd 每周一 10:30）；验收：shellcheck 通过，强制失败的 dry-run 打出通知与 issue 命令，真实 dry-run 3 项全部通过。
-- [ ] 2.3 [infra] 在用户 Mac 上安装并通过 launchd 实际触发一次；Reviewer 审查脚本；验收：`status` 显示上次退出码 0，结果写入 verification.md。
+- [x] 2.3 [infra] 在用户 Mac 上安装并通过 launchd 实际触发一次；Reviewer 审查脚本；验收：`status` 显示上次退出码 0，结果写入 verification.md。
