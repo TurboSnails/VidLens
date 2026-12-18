@@ -6,7 +6,7 @@
 // ── 错误码友好提示 ────────────────────────────────────────────────────
 const ERROR_MESSAGES = {
   INVALID_INPUT: "输入格式无效，请粘贴有效的视频链接",
-  UNSUPPORTED_URL: "不支持该链接，目前仅支持 YouTube 和 X（Twitter）视频",
+  UNSUPPORTED_URL: "不支持该链接，目前仅支持 YouTube、X（Twitter）和抖音视频",
   PLATFORM_NOT_SUPPORTED_YET: "该平台暂不支持，敬请期待",
   NOT_FOUND: "任务不存在",
   INVALID_STATE: "当前状态不允许此操作",
