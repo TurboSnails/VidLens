@@ -115,3 +115,14 @@ def test_upload_settings() -> None:
     assert Settings().max_upload_mb == 2048
     assert Settings.from_env({"VIDLENS_MAX_UPLOAD_MB": "10"}).max_upload_mb == 10
     assert Settings().uploads_dir == Settings().data_dir / "uploads"
+
+
+# ── add-douyin 契约 ───────────────────────────────────────────────────
+def test_douyin_platform_contract() -> None:
+    from vidlens.models import PLATFORM_NAMES, SUPPORTED_PLATFORMS
+
+    assert Platform("douyin") is Platform.DOUYIN
+    assert PLATFORM_NAMES[Platform.DOUYIN] == "抖音"
+    assert Platform.DOUYIN in SUPPORTED_PLATFORMS
+    for p in (Platform.WEIXIN_CHANNELS, Platform.BILIBILI, Platform.XIAOHONGSHU):
+        assert p not in SUPPORTED_PLATFORMS

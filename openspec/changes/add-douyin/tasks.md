@@ -2,7 +2,7 @@
 
 ## 1. 契约
 
-- [ ] 1.1 [infra] `models.py`：`SUPPORTED_PLATFORMS` 加入 `Platform.DOUYIN`；`tests/test_contracts.py` 同步断言。文件：models.py、tests/test_contracts.py。验收：契约测试通过。依赖：无。Owner：Orchestrator。
+- [x] 1.1 [infra] `models.py`：`SUPPORTED_PLATFORMS` 加入 `Platform.DOUYIN`；`tests/test_contracts.py` 同步断言。文件：models.py、tests/test_contracts.py。验收：契约测试通过。依赖：无。Owner：Orchestrator。
 
 ## 2. 后端（同一 Implementer 串行）
 
