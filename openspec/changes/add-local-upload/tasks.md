@@ -1,6 +1,6 @@
 ## 1. 契约（Orchestrator）
 
-- [ ] 1.1 [infra] `models.py` 增 `Platform.LOCAL` 与显示名；`errors.py` 增 `UNSUPPORTED_FILE`、`FILE_TOO_LARGE`、`INSUFFICIENT_STORAGE`；`config.py` 增 `max_upload_mb`；验收：`tests/test_contracts.py` 补用例并通过。
+- [x] 1.1 [infra] `models.py` 增 `Platform.LOCAL` 与显示名；`errors.py` 增 `UNSUPPORTED_FILE`、`FILE_TOO_LARGE`、`INSUFFICIENT_STORAGE`；`config.py` 增 `max_upload_mb`；验收：`tests/test_contracts.py` 补用例并通过。
 
 ## 2. 后端（Implementer）
 
