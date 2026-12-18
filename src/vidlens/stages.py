@@ -91,3 +91,14 @@ class ReportRenderer(Protocol):
     ) -> Path:
         """写出 job_dir/report/report.md 与 job_dir/report/images/，返回 report.md 路径。"""
         ...
+
+
+class ReportExporter(Protocol):
+    def preview_html(self, markdown: str, job_id: str) -> str:
+        """把 report.md 渲染为安全 HTML（禁用原始 HTML），图片地址改写为
+        /api/jobs/{job_id}/files/report/images/<文件名>。"""
+        ...
+
+    def zip_bytes(self, job_dir: Path) -> bytes:
+        """把 job_dir/report/（report.md + images/）打包为 zip，返回字节。"""
+        ...
