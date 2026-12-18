@@ -10,10 +10,13 @@ Spec 场景覆盖：
 - max_tokens 截断：ANALYSIS_INCOMPLETE
 - APIStatusError：LLM_ERROR，附状态码与 request_id
 - APIConnectionError：LLM_ERROR
+- TypeError 其他消息：原样抛出（不被误捕获）
+- 真实 SDK 路径（MockTransport）：结构化结果、截断、拒答、非法 JSON、401、500、429
 """
 
 from __future__ import annotations
 
+import json as json_lib
 from pathlib import Path
 from typing import Any
 
@@ -145,22 +148,35 @@ def _make_content_response() -> VideoAnalysis:
     )
 
 
+# ── 假客户端（测试后处理逻辑，不走真实 SDK 请求路径）────────────────────────────
+
+
+class _FakeTextBlock:
+    """假 BetaTextBlock。"""
+
+    type = "text"
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
 class _FakeResponse:
-    """模拟 ParsedBetaMessage 返回值。"""
+    """模拟 BetaMessage 返回值（create() 返回值）。"""
 
     def __init__(
         self,
         stop_reason: str = "end_turn",
-        parsed_output: VideoAnalysis | None = None,
-        request_id: str | None = "req_test123",
+        video_analysis: VideoAnalysis | None = None,
+        raw_text: str | None = None,
     ) -> None:
         self.stop_reason = stop_reason
-        self._parsed_output = parsed_output
-        self._request_id = request_id
-
-    @property
-    def parsed_output(self) -> VideoAnalysis | None:
-        return self._parsed_output
+        # Build content blocks
+        if video_analysis is not None:
+            self.content: list[Any] = [_FakeTextBlock(video_analysis.model_dump_json())]
+        elif raw_text is not None:
+            self.content = [_FakeTextBlock(raw_text)]
+        else:
+            self.content = []
 
 
 class _FakeBetaMessages:
@@ -169,7 +185,7 @@ class _FakeBetaMessages:
     def __init__(self, response: _FakeResponse | Exception) -> None:
         self._response = response
 
-    def parse(self, **kwargs: Any) -> _FakeResponse:
+    def create(self, **kwargs: Any) -> _FakeResponse:
         if isinstance(self._response, Exception):
             raise self._response
         return self._response
@@ -201,7 +217,7 @@ def _analyzer(response: _FakeResponse | Exception) -> ClaudeAnalyzer:
 class TestProductDemoVideo:
     def test_project_type_returned(self, tmp_path: Path) -> None:
         """Spec 场景：产品演示视频 → 分析结果类型为 project，置信度在 [0, 1]。"""
-        fake = _FakeResponse(parsed_output=_make_project_response(confidence=0.9))
+        fake = _FakeResponse(video_analysis=_make_project_response(confidence=0.9))
         result = _analyzer(fake).analyze(
             _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
         )
@@ -211,7 +227,7 @@ class TestProductDemoVideo:
 
     def test_project_has_project_field(self, tmp_path: Path) -> None:
         """项目型结果应包含 project 字段。"""
-        result = _analyzer(_FakeResponse(parsed_output=_make_project_response())).analyze(
+        result = _analyzer(_FakeResponse(video_analysis=_make_project_response())).analyze(
             _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
         )
         assert result.project is not None
@@ -220,7 +236,7 @@ class TestProductDemoVideo:
 class TestContentTypeResult:
     def test_content_type_has_all_fields(self, tmp_path: Path) -> None:
         """Spec 场景：内容型结果含一句话总结、核心观点、要点列表、金句、适合人群和延伸方向。"""
-        result = _analyzer(_FakeResponse(parsed_output=_make_content_response())).analyze(
+        result = _analyzer(_FakeResponse(video_analysis=_make_content_response())).analyze(
             _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
         )
 
@@ -239,7 +255,7 @@ class TestRecommendation:
     def test_recommendation_present(self, tmp_path: Path) -> None:
         """Spec 场景：给出建议 → 结果中包含建议值与理由。"""
         response = _make_project_response()
-        result = _analyzer(_FakeResponse(parsed_output=response)).analyze(
+        result = _analyzer(_FakeResponse(video_analysis=response)).analyze(
             _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
         )
 
@@ -253,7 +269,6 @@ class TestRecommendation:
 class TestInvalidFrameReference:
     def test_invalid_frame_id_removed_point_kept(self, tmp_path: Path) -> None:
         """Spec 场景：模型引用了 F99，但本次只有 F01，F99 应被移除，要点本身保留。"""
-        # 构造含 F99 引用的 ContentAnalysis
         content_with_bad_ref = ContentAnalysis(
             one_liner="摘要",
             core_views=["观点1"],
@@ -281,9 +296,8 @@ class TestInvalidFrameReference:
             content=content_with_bad_ref,
         )
 
-        # 只提供 F01，不提供 F99
         frames = _make_frames(1, tmp_path)
-        analyzer = _analyzer(_FakeResponse(parsed_output=response))
+        analyzer = _analyzer(_FakeResponse(video_analysis=response))
         result = analyzer.analyze(_make_meta(), _make_transcript(), frames, tmp_path)
 
         assert result.content is not None
@@ -307,7 +321,7 @@ class TestInvalidFrameReference:
         )
 
         frames = _make_frames(1, tmp_path)  # 包含 F01
-        analyzer = _analyzer(_FakeResponse(parsed_output=response))
+        analyzer = _analyzer(_FakeResponse(video_analysis=response))
         result = analyzer.analyze(_make_meta(), _make_transcript(), frames, tmp_path)
 
         assert result.project is not None
@@ -337,7 +351,7 @@ class TestConfidenceClipping:
             project=_project_analysis(),
             content=None,
         )
-        result = _analyzer(_FakeResponse(parsed_output=response)).analyze(
+        result = _analyzer(_FakeResponse(video_analysis=response)).analyze(
             _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
         )
         assert result.confidence == pytest.approx(expected)
@@ -356,7 +370,7 @@ class TestMissingBranchFill:
             project=None,  # 应被补齐
             content=None,
         )
-        analyzer = _analyzer(_FakeResponse(parsed_output=response))
+        analyzer = _analyzer(_FakeResponse(video_analysis=response))
         result = analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
         assert result.project is not None
 
@@ -372,7 +386,7 @@ class TestMissingBranchFill:
             project=None,
             content=None,  # 应被补齐
         )
-        analyzer = _analyzer(_FakeResponse(parsed_output=response))
+        analyzer = _analyzer(_FakeResponse(video_analysis=response))
         result = analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
         assert result.content is not None
 
@@ -392,7 +406,6 @@ class TestCredentialsNotConfigured:
             analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
 
         assert exc_info.value.code == ErrorCode.LLM_NOT_CONFIGURED
-        # 说明中包含凭据配置提示
         message = exc_info.value.message
         assert "ant auth login" in message or "ANTHROPIC_API_KEY" in message
 
@@ -438,7 +451,7 @@ class TestCredentialsNotConfigured:
 class TestModelRefusal:
     def test_refusal_stop_reason_raises_analysis_refused(self, tmp_path: Path) -> None:
         """Spec 场景：模型拒答 → ANALYSIS_REFUSED。"""
-        analyzer = _analyzer(_FakeResponse(stop_reason="refusal", parsed_output=None))
+        analyzer = _analyzer(_FakeResponse(stop_reason="refusal"))
         with pytest.raises(VidLensError) as exc_info:
             analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
 
@@ -448,16 +461,24 @@ class TestModelRefusal:
 class TestMaxTokensTruncation:
     def test_max_tokens_raises_analysis_incomplete(self, tmp_path: Path) -> None:
         """Spec 场景：max_tokens → ANALYSIS_INCOMPLETE，说明可重试。"""
-        analyzer = _analyzer(_FakeResponse(stop_reason="max_tokens", parsed_output=None))
+        analyzer = _analyzer(_FakeResponse(stop_reason="max_tokens"))
         with pytest.raises(VidLensError) as exc_info:
             analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
 
         assert exc_info.value.code == ErrorCode.ANALYSIS_INCOMPLETE
         assert "重试" in exc_info.value.message
 
-    def test_null_parsed_output_raises_analysis_incomplete(self, tmp_path: Path) -> None:
-        """parsed_output 为 None（结构不符）→ ANALYSIS_INCOMPLETE。"""
-        analyzer = _analyzer(_FakeResponse(stop_reason="end_turn", parsed_output=None))
+    def test_no_text_block_raises_analysis_incomplete(self, tmp_path: Path) -> None:
+        """content 为空列表（无文本块）→ ANALYSIS_INCOMPLETE。"""
+        analyzer = _analyzer(_FakeResponse(stop_reason="end_turn"))
+        with pytest.raises(VidLensError) as exc_info:
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+        assert exc_info.value.code == ErrorCode.ANALYSIS_INCOMPLETE
+
+    def test_invalid_json_raises_analysis_incomplete(self, tmp_path: Path) -> None:
+        """文本块不是合法 JSON → pydantic.ValidationError → ANALYSIS_INCOMPLETE。"""
+        analyzer = _analyzer(_FakeResponse(stop_reason="end_turn", raw_text="not valid json"))
         with pytest.raises(VidLensError) as exc_info:
             analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
 
@@ -513,3 +534,197 @@ class TestAPIConnectionError:
 
         assert exc_info.value.code == ErrorCode.LLM_ERROR
         assert "网络" in exc_info.value.message
+
+
+class TestTypeErrorHandling:
+    def test_type_error_other_message_re_raised(self, tmp_path: Path) -> None:
+        """TypeError 消息不含认证关键字时不应被捕获，应原样抛出。"""
+
+        def factory() -> Any:
+            raise TypeError("some unrelated programming error")
+
+        analyzer = ClaudeAnalyzer(settings=_make_settings(), client_factory=factory)
+        with pytest.raises(TypeError, match="some unrelated programming error"):
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+
+# ── 真实 SDK 请求路径（MockTransport）────────────────────────────────────────
+
+
+def _valid_response_body(video_analysis: VideoAnalysis, stop_reason: str = "end_turn") -> dict:
+    """构造 Messages API 返回的 JSON 响应体。"""
+    return {
+        "id": "msg_test001",
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "text", "text": video_analysis.model_dump_json()}],
+        "model": "claude-opus-5-5",
+        "stop_reason": stop_reason,
+        "stop_sequence": None,
+        "usage": {"input_tokens": 100, "output_tokens": 200},
+    }
+
+
+def _make_analyzer_with_transport(handler: Any) -> ClaudeAnalyzer:
+    """使用 httpx2.MockTransport 创建 ClaudeAnalyzer，走真实 SDK 请求路径。"""
+
+    def factory() -> Any:
+        return anthropic.Anthropic(
+            api_key="test-key-not-real",
+            http_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+        )
+
+    return ClaudeAnalyzer(settings=_make_settings(), client_factory=factory)
+
+
+class TestRealSDKPath:
+    """使用真实 SDK 请求/解析路径（MockTransport）验证各场景。"""
+
+    def test_valid_response_returns_analysis(self, tmp_path: Path) -> None:
+        """正常结构化结果：SDK 解析 JSON 文本 → 返回 VideoAnalysis。"""
+        analysis = _make_project_response()
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, json=_valid_response_body(analysis))
+
+        result = _make_analyzer_with_transport(handler).analyze(
+            _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
+        )
+        assert result.video_type == VideoType.PROJECT
+
+    def test_request_contains_betas_fallbacks_effort_and_image(self, tmp_path: Path) -> None:
+        """请求体应包含 betas 头、fallbacks、effort 和图片块。"""
+        captured: dict[str, Any] = {}
+        analysis = _make_project_response()
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            captured["headers"] = dict(request.headers)
+            captured["body"] = json_lib.loads(request.content)
+            return httpx2.Response(200, json=_valid_response_body(analysis))
+
+        _make_analyzer_with_transport(handler).analyze(
+            _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
+        )
+
+        assert "server-side-fallback-2026-07-01" in captured["headers"].get("anthropic-beta", "")
+        body = captured["body"]
+        assert body.get("fallbacks") == "default"
+        assert body["output_config"]["effort"] == "medium"
+        # 验证消息中包含图片块
+        all_blocks = [block for msg in body["messages"] for block in (msg.get("content") or [])]
+        assert any(b.get("type") == "image" for b in all_blocks), "请求应含图片块"
+
+    def test_max_tokens_raises_incomplete(self, tmp_path: Path) -> None:
+        """stop_reason=max_tokens → ANALYSIS_INCOMPLETE（不走到 JSON 解析）。"""
+        analysis = _make_project_response()
+        body = _valid_response_body(analysis, stop_reason="max_tokens")
+        # 截断 JSON 文本，模拟真实截断场景
+        body["content"][0]["text"] = analysis.model_dump_json()[:30]
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, json=body)
+
+        with pytest.raises(VidLensError) as exc_info:
+            _make_analyzer_with_transport(handler).analyze(
+                _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
+            )
+        assert exc_info.value.code == ErrorCode.ANALYSIS_INCOMPLETE
+
+    def test_refusal_stop_reason_raises_analysis_refused(self, tmp_path: Path) -> None:
+        """stop_reason=refusal → ANALYSIS_REFUSED（不走到 JSON 解析）。"""
+        body = {
+            "id": "msg_test",
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "I cannot analyze this content."}],
+            "model": "claude-opus-5-5",
+            "stop_reason": "refusal",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 100, "output_tokens": 10},
+        }
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, json=body)
+
+        with pytest.raises(VidLensError) as exc_info:
+            _make_analyzer_with_transport(handler).analyze(
+                _make_meta(), _make_transcript(), [], tmp_path
+            )
+        assert exc_info.value.code == ErrorCode.ANALYSIS_REFUSED
+
+    def test_valid_stop_reason_but_invalid_json_raises_incomplete(self, tmp_path: Path) -> None:
+        """200 且 stop_reason=end_turn 但文本不是合法 JSON → ANALYSIS_INCOMPLETE。"""
+        body = {
+            "id": "msg_test",
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "not valid json at all"}],
+            "model": "claude-opus-5-5",
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 100, "output_tokens": 10},
+        }
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, json=body)
+
+        with pytest.raises(VidLensError) as exc_info:
+            _make_analyzer_with_transport(handler).analyze(
+                _make_meta(), _make_transcript(), [], tmp_path
+            )
+        assert exc_info.value.code == ErrorCode.ANALYSIS_INCOMPLETE
+
+    def test_401_raises_llm_not_configured(self, tmp_path: Path) -> None:
+        """HTTP 401 → AuthenticationError → LLM_NOT_CONFIGURED。"""
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                401,
+                json={
+                    "type": "error",
+                    "error": {"type": "authentication_error", "message": "Invalid API key"},
+                },
+            )
+
+        with pytest.raises(VidLensError) as exc_info:
+            _make_analyzer_with_transport(handler).analyze(
+                _make_meta(), _make_transcript(), [], tmp_path
+            )
+        assert exc_info.value.code == ErrorCode.LLM_NOT_CONFIGURED
+
+    def test_500_raises_llm_error_with_status_code(self, tmp_path: Path) -> None:
+        """HTTP 500 → APIStatusError → LLM_ERROR，消息含状态码。"""
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                500,
+                json={
+                    "type": "error",
+                    "error": {"type": "api_error", "message": "Internal server error"},
+                },
+            )
+
+        with pytest.raises(VidLensError) as exc_info:
+            _make_analyzer_with_transport(handler).analyze(
+                _make_meta(), _make_transcript(), [], tmp_path
+            )
+        assert exc_info.value.code == ErrorCode.LLM_ERROR
+        assert "500" in exc_info.value.message
+
+    def test_429_raises_llm_error(self, tmp_path: Path) -> None:
+        """HTTP 429 → RateLimitError → LLM_ERROR。"""
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                429,
+                json={
+                    "type": "error",
+                    "error": {"type": "rate_limit_error", "message": "Rate limited"},
+                },
+            )
+
+        with pytest.raises(VidLensError) as exc_info:
+            _make_analyzer_with_transport(handler).analyze(
+                _make_meta(), _make_transcript(), [], tmp_path
+            )
+        assert exc_info.value.code == ErrorCode.LLM_ERROR
