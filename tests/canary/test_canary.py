@@ -41,6 +41,8 @@ X_URLS = [
     "https://twitter.com/CAF_Online/status/1349365911120195585",
     "https://twitter.com/DavidToons_/status/1578353380363501568",
 ]
+# 抖音样例：约 19.8 秒公开视频，不使用 cookies
+DOUYIN_URL = "https://www.douyin.com/video/6961737553342991651"
 # 人机验证时每次尝试前的等待秒数（第一次不等）
 BOT_CHECK_WAITS_S = [0, 15, 45]
 
@@ -126,6 +128,26 @@ def test_youtube_speech_recognition(tmp_path: Path) -> None:
     assert transcript.segments
     text = " ".join(s.text for s in transcript.segments).lower()
     assert "elephant" in text or "trunk" in text, f"识别结果不含 elephant / trunk：{text!r}"
+
+
+def test_douyin_download_and_frames(tmp_path: Path) -> None:
+    """抖音样例：解析 + 下载 + 抽帧（network 标记，不使用 cookies）。
+
+    Scenario: 短链作品下载成功（canary 验证）
+    """
+    settings = _settings(tmp_path)
+    source = YtDlpSource(settings)
+    job_dir = tmp_path / "douyin"
+    meta, media = _resolve_and_download(source, DOUYIN_URL, Platform.DOUYIN, job_dir)
+
+    assert meta.title, "应有视频标题"
+    assert meta.duration_s is not None and 15 <= meta.duration_s <= 25, (
+        f"时长应约 19.8 秒，实际：{meta.duration_s}"
+    )
+    assert meta.url == DOUYIN_URL, "VideoMeta.url 应为规范化作品页 URL"
+    assert media.video_path.is_file() and media.video_path.stat().st_size > 0
+
+    _assert_frames(settings, media, meta, job_dir)
 
 
 def test_x_download_and_frames(tmp_path: Path) -> None:
