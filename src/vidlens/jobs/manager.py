@@ -4,15 +4,18 @@ import contextlib
 import logging
 import queue
 import threading
+from pathlib import Path
 
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, VidLensError
 from vidlens.models import (
     TERMINAL_STATUSES,
     CancelToken,
+    DownloadedMedia,
     Job,
     JobError,
     JobStatus,
+    VideoMeta,
 )
 from vidlens.stages import LinkParser
 
@@ -61,7 +64,8 @@ class JobManager:
     # ------------------------------------------------------------------
 
     def start(self) -> None:
-        """启动时恢复中断任务，然后启动工作线程。"""
+        """启动时清理残留暂存文件、恢复中断任务，然后启动工作线程。"""
+        self._cleanup_stale_uploads()
         self._recover()
         self._stop_event.clear()
         self._worker = threading.Thread(target=self._work_loop, daemon=True, name="vidlens-worker")
@@ -91,6 +95,63 @@ class JobManager:
         self._inc_pending()
         self._queue.put(job.id)
         return job
+
+    def submit_upload(
+        self,
+        display_name: str,
+        staged_path: Path,
+        probe_result: tuple[bool, float | None],
+    ) -> Job:
+        """从已暂存的上传文件创建任务并入队。
+
+        1. 在 JobStore 中新建 LOCAL 平台任务。
+        2. 把暂存文件移入 jobs/<id>/upload/source.<ext>。
+        3. 预写 meta.json（title=去扩展名的显示名、duration、platform=local）。
+        4. 预写 media.json（video_path=绝对路径）。
+        5. 更新 job.meta（让列表立即显示标题）并入队。
+
+        staged_path 在此方法中被移动；调用方无需再删除。
+        """
+        from vidlens.models import Platform
+
+        job = self._store.create_upload(display_name)
+        job_dir = self._store.job_dir(job.id)
+
+        # 确定扩展名
+        ext = Path(display_name).suffix.lower()
+        if not ext:
+            ext = staged_path.suffix.lower()
+
+        # 移动暂存文件到任务目录
+        upload_dir = job_dir / "upload"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = upload_dir / f"source{ext}"
+        staged_path.rename(dest_path)
+
+        # 预写 meta.json
+        _, duration = probe_result
+        title = Path(display_name).stem or display_name
+        meta = VideoMeta(
+            url=f"local:{display_name}",
+            platform=Platform.LOCAL,
+            title=title,
+            uploader=None,
+            duration_s=duration,
+        )
+        (job_dir / "meta.json").write_text(meta.model_dump_json(indent=2), encoding="utf-8")
+
+        # 更新 job.meta（让列表立即显示标题）
+        job.meta = meta
+        self._store.save(job)
+
+        # 预写 media.json
+        media = DownloadedMedia(video_path=dest_path.resolve())
+        (job_dir / "media.json").write_text(media.model_dump_json(indent=2), encoding="utf-8")
+
+        # 入队
+        self._inc_pending()
+        self._queue.put(job.id)
+        return self._store.get(job.id)
 
     def get(self, job_id: str) -> Job:
         return self._store.get(job_id)
@@ -153,6 +214,18 @@ class JobManager:
     # ------------------------------------------------------------------
     # 私有
     # ------------------------------------------------------------------
+
+    def _cleanup_stale_uploads(self) -> None:
+        """删除 uploads_dir 中残留的 .part 暂存文件（服务崩溃时遗留）。"""
+        import contextlib
+
+        uploads_dir = self._settings.uploads_dir
+        if not uploads_dir.exists():
+            return
+        for p in uploads_dir.glob("*.part"):
+            with contextlib.suppress(OSError):
+                p.unlink(missing_ok=True)
+                logger.info("清理残留暂存文件：%s", p)
 
     def _recover(self) -> None:
         """把 running 任务标记为失败/INTERRUPTED，把 queued 任务重新入队。"""
