@@ -1,5 +1,7 @@
 """测试 Pipeline：各阶段、取消、错误处理、原视频清理、跳过已有中间产物。"""
 
+import threading
+import time
 from pathlib import Path
 
 from vidlens.config import Settings
@@ -235,3 +237,71 @@ def test_pipeline_stage_timings_recorded(settings: Settings, store: JobStore) ->
         timing = final.stage_timings.get(stage)
         assert timing is not None, f"阶段 {stage} 缺少时间记录"
         assert timing.finished_at is not None, f"阶段 {stage} 缺少 finished_at"
+
+
+# ── 失败时阶段时间记录（issue 3）──────────────────────────────────────────
+def test_stage_timings_finished_on_failure(settings: Settings, store: JobStore) -> None:
+    """失败时当前阶段的 finished_at 应被记录"""
+    pipeline = make_pipeline(
+        settings,
+        analyzer=FakeAnalyzer(raise_error=VidLensError(ErrorCode.LLM_ERROR, "LLM 错误")),
+    )
+    job = submit_job(store)
+    pipeline.run(job, store, CancelToken())
+
+    final = store.get(job.id)
+    assert final.status == JobStatus.FAILED
+    timing = final.stage_timings.get("analyzing")
+    assert timing is not None, "analyzing 阶段缺少时间记录"
+    assert timing.finished_at is not None, "analyzing 阶段缺少 finished_at"
+
+
+# ── extracting_frames 独立计时（issue 3）─────────────────────────────────
+def test_extracting_frames_timing_recorded(settings: Settings, store: JobStore) -> None:
+    """extracting_frames 阶段应有独立的时间记录"""
+    pipeline = make_pipeline(settings)
+    job = submit_job(store)
+    pipeline.run(job, store, CancelToken())
+
+    final = store.get(job.id)
+    timing = final.stage_timings.get("extracting_frames")
+    assert timing is not None, "extracting_frames 阶段缺少时间记录"
+    assert timing.started_at is not None
+    assert timing.finished_at is not None
+
+
+# ── 并行阶段取消传播（issue 4）────────────────────────────────────────────
+def test_parallel_stage_cancel_propagates(settings: Settings, store: JobStore) -> None:
+    """转写失败时，另一侧的抽帧任务应迅速被取消，不会永久阻塞"""
+    frames_started = threading.Event()
+    frames_cancelled = threading.Event()
+
+    class BlockingFrameExtractor(FakeFrameExtractor):
+        def extract(self, video_path, frames_dir, duration_s, progress, cancel):  # type: ignore[override]
+            frames_started.set()
+            for _ in range(100):
+                if cancel.cancelled:
+                    frames_cancelled.set()
+                    cancel.raise_if_cancelled()
+                time.sleep(0.05)
+            return super().extract(video_path, frames_dir, duration_s, progress, cancel)
+
+    class FailingTranscriber(FakeTranscriber):
+        def transcribe(self, media, progress, cancel):  # type: ignore[override]
+            frames_started.wait(timeout=5)
+            raise VidLensError(ErrorCode.LLM_ERROR, "转写失败")
+
+    pipeline = Pipeline(
+        settings=settings,
+        source=FakeVideoSource(),
+        transcriber=FailingTranscriber(),
+        frames=BlockingFrameExtractor(),
+        analyzer=FakeAnalyzer(),
+        renderer=FakeReportRenderer(),
+    )
+    job = submit_job(store)
+    pipeline.run(job, store, CancelToken())
+
+    final = store.get(job.id)
+    assert final.status == JobStatus.FAILED
+    assert frames_cancelled.is_set(), "抽帧任务未被取消"

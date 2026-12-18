@@ -364,3 +364,29 @@ def test_cancel_retry_executes_exactly_once(settings: Settings, store: JobStore)
         assert j2_render_count[0] == 1
     finally:
         manager.stop()
+
+
+# ── stop() 取消正在运行的任务（issue 5）──────────────────────────────────
+def test_stop_cancels_running_task_as_interrupted(settings: Settings, store: JobStore) -> None:
+    """stop() 应取消正在运行的任务，任务以 failed/INTERRUPTED 结束（可重试）"""
+    running_event = threading.Event()
+
+    class SlowSource(FakeVideoSource):
+        def download(self, meta, dest_dir, progress, cancel):  # type: ignore[override]
+            running_event.set()
+            for _ in range(100):
+                cancel.raise_if_cancelled()
+                time.sleep(0.05)
+            return super().download(meta, dest_dir, progress, cancel)
+
+    manager = build_manager(settings, store, source=SlowSource())
+    manager.start()
+    job = manager.submit(YT_URL)
+    assert running_event.wait(timeout=5), "任务未开始运行"
+
+    manager.stop()
+
+    final = store.get(job.id)
+    assert final.status == JobStatus.FAILED
+    assert final.error is not None
+    assert final.error.code == ErrorCode.INTERRUPTED

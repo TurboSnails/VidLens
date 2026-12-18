@@ -2,15 +2,18 @@
 
 import os
 import shutil
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, VidLensError
@@ -27,6 +30,14 @@ _CODE_STATUS: dict[str, int] = {
     ErrorCode.PLATFORM_NOT_SUPPORTED_YET: 400,
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.INVALID_STATE: 409,
+}
+
+# HTTP 状态码 → 错误码（用于全局 HTTPException 处理器）
+_STATUS_CODE: dict[int, str] = {
+    400: "BAD_REQUEST",
+    404: ErrorCode.NOT_FOUND,
+    405: "METHOD_NOT_ALLOWED",
+    422: ErrorCode.INVALID_INPUT,
 }
 
 
@@ -61,6 +72,7 @@ def create_app(
     manager: JobManager | None = None,
     exporter: ReportExporter | None = None,
     _home_dir: Path | None = None,  # 测试注入
+    _extra_allowed_hosts: list[str] | None = None,  # 测试注入（issue 12）
 ) -> FastAPI:
     """创建 FastAPI 应用。"""
 
@@ -90,6 +102,29 @@ def create_app(
             _manager.stop()
 
     app = FastAPI(title="VidLens", lifespan=lifespan)
+
+    # ── issue 12: 信任主机中间件（DNS rebinding 防护）────────────────────
+    _allowed_hosts = ["127.0.0.1", "localhost"]
+    if _extra_allowed_hosts:
+        _allowed_hosts = _allowed_hosts + _extra_allowed_hosts
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts)
+
+    # ── issue 12: Origin 检查（非 GET/HEAD 请求）────────────────────────
+    @app.middleware("http")
+    async def _origin_check(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin", "")
+            if origin:
+                parsed = urlparse(origin)
+                hostname = parsed.hostname or ""
+                if hostname not in _allowed_hosts:
+                    return JSONResponse(
+                        {"error": {"code": "FORBIDDEN", "message": "跨域请求被拒绝"}},
+                        status_code=403,
+                    )
+        return await call_next(request)
 
     # ── 健康检查 ──────────────────────────────────────────────────────
     @app.get("/api/health")
@@ -137,8 +172,9 @@ def create_app(
             return _error_response(exc.code, exc.message)
         return JSONResponse(job.model_dump(mode="json"))
 
+    # issue 9: 改为 sync def，FastAPI 自动放入线程池
     @app.get("/api/jobs/{job_id}/report")
-    async def get_report(job_id: str) -> JSONResponse:
+    def get_report(job_id: str) -> JSONResponse:
         try:
             job = _manager.get(job_id)
         except VidLensError as exc:
@@ -155,8 +191,9 @@ def create_app(
         html = _exporter.preview_html(md, job_id)
         return JSONResponse({"markdown": md, "html": html})
 
+    # issue 9: 改为 sync def
     @app.get("/api/jobs/{job_id}/report.zip")
-    async def get_report_zip(job_id: str) -> Response:
+    def get_report_zip(job_id: str) -> Response:
         try:
             job = _manager.get(job_id)
         except VidLensError as exc:
@@ -179,6 +216,11 @@ def create_app(
             _manager.get(job_id)
         except VidLensError as exc:
             return _error_response(exc.code, exc.message)
+
+        # issue 9: 只允许 frames/ 和 report/ 子目录，防止泄露 job.json/media.json
+        path_parts = Path(file_path).parts
+        if not path_parts or path_parts[0] not in ("frames", "report"):
+            return _error_response(ErrorCode.NOT_FOUND, "文件不存在")
 
         job_dir = (settings.jobs_dir / job_id).resolve()
         try:
@@ -204,6 +246,15 @@ def create_app(
 
     if _STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+    # ── issue 1: 全局 StarletteHTTPException → 统一错误格式 ─────────────
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        code = _STATUS_CODE.get(exc.status_code, "INTERNAL")
+        return JSONResponse(
+            {"error": {"code": code, "message": str(exc.detail)}},
+            status_code=exc.status_code,
+        )
 
     # ── 请求体校验错误 → 400 ──────────────────────────────────────────
     from fastapi.exceptions import RequestValidationError

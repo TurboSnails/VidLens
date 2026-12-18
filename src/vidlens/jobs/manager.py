@@ -66,7 +66,11 @@ class JobManager:
         self._worker.start()
 
     def stop(self) -> None:
-        """停止工作线程。"""
+        """停止工作线程；取消正在运行的任务（以 INTERRUPTED 结束，可重试）。"""
+        # issue 5: 先取消正在运行的任务
+        with self._lock:
+            if self._running_token is not None:
+                self._running_token.cancel()
         self._stop_event.set()
         # 唤醒阻塞的 get（哨兵不计入 pending）
         with contextlib.suppress(queue.Full):
@@ -218,6 +222,19 @@ class JobManager:
                     with self._lock:
                         self._running_id = None
                         self._running_token = None
+                    # issue 5: stop() 中断时，将 cancelled 改写为 failed/INTERRUPTED（可重试）
+                    if self._stop_event.is_set():
+                        try:
+                            cur = self._store.get(job_id)
+                            if cur.status == JobStatus.CANCELLED:
+                                cur.status = JobStatus.FAILED
+                                cur.error = JobError(
+                                    code=ErrorCode.INTERRUPTED,
+                                    message="服务停止，任务中断，可重试",
+                                )
+                                self._store.save(cur)
+                        except VidLensError:
+                            pass
             finally:
                 self._dec_pending()
 
