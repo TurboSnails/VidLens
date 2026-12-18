@@ -32,6 +32,7 @@ class ErrorCode(StrEnum):
     # 任务与 API
     INTERRUPTED = "INTERRUPTED"
     INVALID_STATE = "INVALID_STATE"
+    FORBIDDEN = "FORBIDDEN"  # 非本机来源的跨站写请求
     NOT_FOUND = "NOT_FOUND"
     INTERNAL = "INTERNAL"
 

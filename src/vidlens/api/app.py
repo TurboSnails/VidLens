@@ -121,7 +121,7 @@ def create_app(
                 hostname = parsed.hostname or ""
                 if hostname not in _allowed_hosts:
                     return JSONResponse(
-                        {"error": {"code": "FORBIDDEN", "message": "跨域请求被拒绝"}},
+                        {"error": {"code": ErrorCode.FORBIDDEN, "message": "跨域请求被拒绝"}},
                         status_code=403,
                     )
         return await call_next(request)
