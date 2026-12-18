@@ -806,3 +806,22 @@ def test_real_youtube_resolve() -> None:
     meta = source.resolve(link)
     assert meta.title is not None
     assert meta.duration_s is not None
+
+
+def test_ytdlp_source_registers_platform_handlers_on_its_own() -> None:
+    """单独导入 YtDlpSource（不经 url.py）时，YouTube 与 X 处理器也必须已注册。
+
+    在子进程里验证，避免本进程中其他测试已导入 url.py 掩盖问题。
+    """
+    import subprocess
+    import sys
+
+    code = (
+        "from vidlens.sources.ytdlp import YtDlpSource\n"
+        "from vidlens.sources.base import get_handler\n"
+        "from vidlens.models import Platform\n"
+        "assert get_handler(Platform.YOUTUBE) is not None\n"
+        "assert get_handler(Platform.X) is not None\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
