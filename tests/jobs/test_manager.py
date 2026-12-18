@@ -141,7 +141,7 @@ def test_service_restart_marks_running_as_failed(settings: Settings, store: JobS
     # 手动创建一个 running 状态的任务
     link = ResolvedLink(url=YT_URL, platform=Platform.YOUTUBE)
     job = store.create(YT_URL, link)
-    job.__dict__["status"] = JobStatus.RUNNING
+    job.status = JobStatus.RUNNING
     store.save(job)
 
     # 模拟重启：创建新的 manager
@@ -203,7 +203,7 @@ def test_retry_running_job_raises_invalid_state(settings: Settings, store: JobSt
     """重试 running/queued 任务 → INVALID_STATE"""
     link = ResolvedLink(url=YT_URL, platform=Platform.YOUTUBE)
     job = store.create(YT_URL, link)
-    job.__dict__["status"] = JobStatus.RUNNING
+    job.status = JobStatus.RUNNING
     store.save(job)
 
     manager = build_manager(settings, store)
@@ -226,3 +226,141 @@ def test_submit_invalid_url_raises_and_no_job_created(fake_manager: JobManager) 
         assert len(fake_manager.list()) == 0
     finally:
         fake_manager.stop()
+
+
+# ── 新增：竞态 — cancel 与工作线程领取互斥 ───────────────────────────────
+def test_cancel_job_in_pickup_window_does_not_run(settings: Settings, store: JobStore) -> None:
+    """
+    Issue 1：工作线程在「领取任务」后、「运行 pipeline」前这个窗口被 cancel，
+    任务不应真正跑起来。用 threading.Event 控制：pipeline.run() 在开始前先触发
+    通知事件，主线程在此窗口 cancel，验证任务不运行。
+
+    修复前：worker 在无锁的情况下从 store 读取 QUEUED 状态，然后运行 pipeline；
+    cancel 只改了 store 里的状态但没有触发 token。
+    修复后：worker 和 cancel 共用同一把锁，worker 在锁内重新确认 QUEUED 再执行。
+    """
+    pipeline_enter = threading.Event()  # pipeline.run 被调用时触发
+    allow_pipeline = threading.Event()  # 主线程放行 pipeline 继续执行
+    render_count = [0]
+
+    class GatedPipeline(Pipeline):
+        """在 run() 入口等待，让主线程有机会 cancel。"""
+
+        def run(self, job, store_ref, cancel):  # type: ignore[override]
+            pipeline_enter.set()
+            allow_pipeline.wait(timeout=5)
+            super().run(job, store_ref, cancel)
+
+    class CountingRenderer(FakeReportRenderer):
+        def render(self, meta, transcript, frames, analysis, job_dir, analyzed_at):  # type: ignore[override]
+            render_count[0] += 1
+            return super().render(meta, transcript, frames, analysis, job_dir, analyzed_at)
+
+    gated = GatedPipeline(
+        settings=settings,
+        source=FakeVideoSource(),
+        transcriber=FakeTranscriber(),
+        frames=FakeFrameExtractor(),
+        analyzer=FakeAnalyzer(),
+        renderer=CountingRenderer(),
+    )
+    manager = JobManager(
+        settings=settings,
+        store=store,
+        pipeline=gated,
+        link_parser=FakeLinkParser(),
+    )
+    manager.start()
+    try:
+        job = manager.submit(YT_URL)
+        # 等 pipeline.run 被调用（worker 已领取任务，窗口打开）
+        assert pipeline_enter.wait(timeout=5), "pipeline.run 未被调用"
+
+        # 在 pipeline 被阻塞、尚未推进的窗口里 cancel
+        # 修复前：此时 job 在 store 里可能仍是 queued（worker 还没写 running），
+        # cancel 会把它改成 cancelled，但 pipeline 仍会跑（token 没触发）
+        # 修复后：cancel 在同一把锁内触发 token，pipeline 感知取消
+        manager.cancel(job.id)
+
+        # 放行 pipeline
+        allow_pipeline.set()
+        assert manager.wait_idle(timeout=10)
+
+        final = store.get(job.id)
+        # 修复后：任务被取消，render 不应执行
+        assert final.status == JobStatus.CANCELLED
+        assert render_count[0] == 0
+    finally:
+        manager.stop()
+
+
+# ── 新增：cancel → retry 只执行一次（issue 2）────────────────────────────
+def test_cancel_retry_executes_exactly_once(settings: Settings, store: JobStore) -> None:
+    """
+    Issue 2：排队中取消后 retry，队列里会有两个相同 id，任务只应执行一次。
+    用 renderer（每次 pipeline 必执行）计数来验证，meta.json 缓存不影响结果。
+    """
+    # 用 job_dir 名称来区分 j2 的 render 次数，避免把 j1 的 render 计入
+    j2_render_count = [0]
+    j2_id_holder: list[str] = []
+    worker_busy = threading.Event()
+    allow_first = threading.Event()
+
+    class CountingRenderer(FakeReportRenderer):
+        def render(self, meta, transcript, frames, analysis, job_dir, analyzed_at):  # type: ignore[override]
+            # 只统计 j2 的 render 调用
+            if j2_id_holder and job_dir.name == j2_id_holder[0]:
+                j2_render_count[0] += 1
+            return super().render(meta, transcript, frames, analysis, job_dir, analyzed_at)
+
+    class SlowOnce(FakeVideoSource):
+        _first = True
+
+        def resolve(self, link):  # type: ignore[override]
+            if SlowOnce._first:
+                SlowOnce._first = False
+                worker_busy.set()
+                allow_first.wait(timeout=5)
+            return super().resolve(link)
+
+    pipeline = Pipeline(
+        settings=settings,
+        source=SlowOnce(),
+        transcriber=FakeTranscriber(),
+        frames=FakeFrameExtractor(),
+        analyzer=FakeAnalyzer(),
+        renderer=CountingRenderer(),
+    )
+    manager = JobManager(
+        settings=settings,
+        store=store,
+        pipeline=pipeline,
+        link_parser=FakeLinkParser(),
+    )
+    manager.start()
+    try:
+        # 先提交一个慢任务占住 worker
+        manager.submit(YT_URL)
+        worker_busy.wait(timeout=5)
+
+        # 提交第二个（排队中）
+        j2 = manager.submit("https://www.youtube.com/watch?v=xyz999")
+        j2_id_holder.append(j2.id)
+        assert store.get(j2.id).status == JobStatus.QUEUED
+
+        # cancel 第二个（此时仍在队列中），原始队列条目仍在
+        manager.cancel(j2.id)
+        assert store.get(j2.id).status == JobStatus.CANCELLED
+
+        # retry：再次入队 → 队列里现在有两个 j2.id 条目
+        manager.retry(j2.id)
+
+        # 放行第一个任务
+        allow_first.set()
+        assert manager.wait_idle(timeout=10)
+
+        # j2 恰好执行了一次（若 j2 跑两次，render_count 为 2）
+        assert store.get(j2.id).status == JobStatus.DONE
+        assert j2_render_count[0] == 1
+    finally:
+        manager.stop()

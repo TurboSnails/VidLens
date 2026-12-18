@@ -74,7 +74,7 @@ def test_get_invalid_id_raises_not_found(tmp_path: Path) -> None:
 def test_save_updates_job(tmp_path: Path) -> None:
     store = JobStore(tmp_path)
     job = store.create("test", make_link())
-    job.__dict__["status"] = JobStatus.RUNNING
+    job.status = JobStatus.RUNNING
     store.save(job)
     fetched = store.get(job.id)
     assert fetched.status == JobStatus.RUNNING

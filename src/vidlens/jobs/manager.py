@@ -41,7 +41,9 @@ class JobManager:
         self._worker: threading.Thread | None = None
         self._stop_event = threading.Event()
 
-        # running_id → token，受 _lock 保护
+        # _lock 保护「领取任务 / cancel / retry」的原子读改写：
+        # - 工作线程在锁内重新读取状态、确认 QUEUED、置 RUNNING 并保存、登记 token
+        # - cancel 在锁内重新读取状态再判断：QUEUED → cancelled；RUNNING → 触发 token
         self._lock = threading.Lock()
         self._running_id: str | None = None
         self._running_token: CancelToken | None = None
@@ -66,7 +68,7 @@ class JobManager:
     def stop(self) -> None:
         """停止工作线程。"""
         self._stop_event.set()
-        # 唤醒阻塞的 get
+        # 唤醒阻塞的 get（哨兵不计入 pending）
         with contextlib.suppress(queue.Full):
             self._queue.put_nowait("__stop__")
         if self._worker is not None:
@@ -91,19 +93,22 @@ class JobManager:
         return self._store.list(limit)
 
     def cancel(self, job_id: str) -> Job:
-        """取消任务：queued → 立即 cancelled；running → 触发 token；终态 → INVALID_STATE。"""
-        job = self._store.get(job_id)
-        if job.status in TERMINAL_STATUSES:
-            raise VidLensError(ErrorCode.INVALID_STATE, f"任务已结束（{job.status}），不能取消")
+        """取消任务：queued → 立即 cancelled；running → 触发 token；终态 → INVALID_STATE。
 
-        if job.status == JobStatus.QUEUED:
-            # 直接标记取消；工作线程领取时会跳过
-            job.__dict__["status"] = JobStatus.CANCELLED
-            self._store.save(job)
-            return self._store.get(job_id)
-
-        # running
+        与工作线程的「领取 → 置 running」共用同一把锁，保证原子性。
+        """
         with self._lock:
+            # 在锁内重新读取最新状态
+            job = self._store.get(job_id)
+            if job.status in TERMINAL_STATUSES:
+                raise VidLensError(ErrorCode.INVALID_STATE, f"任务已结束（{job.status}），不能取消")
+
+            if job.status == JobStatus.QUEUED:
+                job.status = JobStatus.CANCELLED
+                self._store.save(job)
+                return self._store.get(job_id)
+
+            # running（已在锁内，running_id/token 一定是最新的）
             if self._running_id == job_id and self._running_token is not None:
                 self._running_token.cancel()
 
@@ -118,17 +123,13 @@ class JobManager:
                 f"只能重试 failed 或 cancelled 任务，当前状态：{job.status}",
             )
 
-        job.__dict__.update(
-            dict(
-                status=JobStatus.QUEUED,
-                stage=None,
-                progress=0,
-                stage_message="",
-                error=None,
-                video_type=None,
-                recommendation=None,
-            )
-        )
+        job.status = JobStatus.QUEUED
+        job.stage = None
+        job.progress = 0
+        job.stage_message = ""
+        job.error = None
+        job.video_type = None
+        job.recommendation = None
         self._store.save(job)
         self._inc_pending()
         self._queue.put(job_id)
@@ -153,14 +154,10 @@ class JobManager:
         jobs_asc = sorted(jobs, key=lambda j: j.created_at)
         for job in jobs_asc:
             if job.status == JobStatus.RUNNING:
-                job.__dict__.update(
-                    dict(
-                        status=JobStatus.FAILED,
-                        error=JobError(
-                            code=ErrorCode.INTERRUPTED,
-                            message="服务重启，任务中断，可重试",
-                        ),
-                    )
+                job.status = JobStatus.FAILED
+                job.error = JobError(
+                    code=ErrorCode.INTERRUPTED,
+                    message="服务重启，任务中断，可重试",
                 )
                 self._store.save(job)
             elif job.status == JobStatus.QUEUED:
@@ -186,25 +183,33 @@ class JobManager:
             except queue.Empty:
                 continue
 
+            # 哨兵：不计入 pending，直接退出
             if job_id == "__stop__":
-                self._dec_pending()
                 break
 
             try:
-                try:
-                    job = self._store.get(job_id)
-                except VidLensError:
-                    continue
-
-                # 已被取消（在队列里等待时被取消）
-                if job.status == JobStatus.CANCELLED:
-                    continue
-
-                token = CancelToken()
+                # ── 原子领取：在 _lock 内重新读取状态，只有 QUEUED 才执行 ──
+                token: CancelToken | None = None
                 with self._lock:
+                    try:
+                        job = self._store.get(job_id)
+                    except VidLensError:
+                        continue  # 任务不存在，跳过
+
+                    # 只在 QUEUED 时执行；其他状态（CANCELLED/DONE/FAILED/RUNNING）一律跳过
+                    # 这同时解决了：
+                    #   1. cancel 和领取的竞态（cancel 在同一把锁内改状态）
+                    #   2. cancel→retry 产生的重复队列条目（第二次到时已是 DONE）
+                    if job.status != JobStatus.QUEUED:
+                        continue
+
+                    token = CancelToken()
+                    job.status = JobStatus.RUNNING
+                    self._store.save(job)
                     self._running_id = job_id
                     self._running_token = token
 
+                # ── 锁外运行 pipeline ────────────────────────────────────────
                 try:
                     self._pipeline.run(job, self._store, token)
                 except Exception:

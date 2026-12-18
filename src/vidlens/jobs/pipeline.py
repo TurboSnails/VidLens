@@ -61,12 +61,14 @@ class Pipeline:
             if pct == last_pct[0] and job.stage == stage and job.stage_message == message:
                 return
             last_pct[0] = pct
-            job.__dict__.update(dict(progress=pct, stage=stage, stage_message=message))
+            job.progress = pct
+            job.stage = stage
+            job.stage_message = message
             store.save(job)
 
         def start_stage(stage: JobStage) -> None:
             job.stage_timings[stage] = StageTiming(started_at=datetime.now(UTC))
-            job.__dict__["stage"] = stage
+            job.stage = stage
             store.save(job)
 
         def finish_stage(stage: JobStage) -> None:
@@ -78,8 +80,8 @@ class Pipeline:
                 )
             store.save(job)
 
-        # 把 job 状态改为 running
-        job.__dict__["status"] = JobStatus.RUNNING
+        # 把 job 状态改为 running（manager 在锁内已设置，这里幂等写入）
+        job.status = JobStatus.RUNNING
         store.save(job)
 
         try:
@@ -100,7 +102,7 @@ class Pipeline:
                 meta = self._source.resolve(link)
                 meta_path.write_text(meta.model_dump_json(indent=2), encoding="utf-8")
 
-            job.__dict__["meta"] = meta
+            job.meta = meta
             finish_stage(JobStage.RESOLVING)
             set_progress(5, JobStage.RESOLVING, "链接解析完成")
 
@@ -233,10 +235,6 @@ class Pipeline:
 
             analysis_path = job_dir / "analysis.json"
 
-            def _analysis_progress(fraction: float, message: str) -> None:
-                pct = 70 + int(fraction * 25)
-                set_progress(pct, JobStage.ANALYZING, message)
-
             analyzed_at = datetime.now(UTC)
             analysis = self._analyzer.analyze(meta, transcript, frame_list, job_dir)  # type: ignore[arg-type]
             analysis_path.write_text(analysis.model_dump_json(indent=2), encoding="utf-8")
@@ -256,13 +254,9 @@ class Pipeline:
             set_progress(100, JobStage.RENDERING, "文档生成完成")
 
             # ── 成功 ────────────────────────────────────────────────
-            job.__dict__.update(
-                dict(
-                    status=JobStatus.DONE,
-                    video_type=analysis.video_type,
-                    recommendation=analysis.recommendation,
-                )
-            )
+            job.status = JobStatus.DONE
+            job.video_type = analysis.video_type
+            job.recommendation = analysis.recommendation
             store.save(job)
 
             # 清理原视频
@@ -274,31 +268,23 @@ class Pipeline:
                     media_path_to_del.unlink()
 
         except JobCancelled:
-            job.__dict__["status"] = JobStatus.CANCELLED
+            job.status = JobStatus.CANCELLED
             store.save(job)
 
         except VidLensError as exc:
             from vidlens.models import JobError
 
-            job.__dict__.update(
-                dict(
-                    status=JobStatus.FAILED,
-                    error=JobError(code=exc.code, message=exc.message),
-                )
-            )
+            job.status = JobStatus.FAILED
+            job.error = JobError(code=exc.code, message=exc.message)
             store.save(job)
 
         except Exception as exc:
             from vidlens.models import JobError
 
             logger.error("Pipeline 意外异常：%s", traceback.format_exc())
-            job.__dict__.update(
-                dict(
-                    status=JobStatus.FAILED,
-                    error=JobError(
-                        code=ErrorCode.INTERNAL,
-                        message=f"内部错误（{type(exc).__name__}）",
-                    ),
-                )
+            job.status = JobStatus.FAILED
+            job.error = JobError(
+                code=ErrorCode.INTERNAL,
+                message=f"内部错误（{type(exc).__name__}）",
             )
             store.save(job)

@@ -148,7 +148,10 @@ def test_pipeline_reuses_existing_video(settings: Settings, store: JobStore) -> 
     )
     # 重置状态
     j = store.get(job.id)
-    j.__dict__.update(dict(status=JobStatus.QUEUED, error=None, progress=0, stage=None))
+    j.status = JobStatus.QUEUED
+    j.error = None
+    j.progress = 0
+    j.stage = None
     store.save(j)
 
     ok_pipeline.run(j, store, CancelToken())
