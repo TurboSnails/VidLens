@@ -95,7 +95,7 @@ uninstall() {
 
 run_now() {
   launchctl kickstart -p "$DOMAIN/$LABEL"
-  echo "已触发，约 1 分钟后用 \"$0 status\" 查看结果（日志在 $LOG_DIR）"
+  echo "已触发，约 1 分钟后用 \"$0 status\" 查看结果（日志在 ${LOG_DIR}）"
 }
 
 status() {
