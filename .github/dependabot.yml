@@ -1,0 +1,23 @@
+version: 2
+updates:
+  # yt-dlp 跟随平台改版频繁发版；每天检查，有新版就开 PR，
+  # PR 会触发 ci 与 canary（真实平台巡检），都通过再合并。
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: daily
+      time: "01:00"
+      timezone: Asia/Shanghai
+    allow:
+      - dependency-name: yt-dlp
+    commit-message:
+      prefix: deps
+    open-pull-requests-limit: 2
+
+  # GitHub Actions 版本每月检查一次
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci

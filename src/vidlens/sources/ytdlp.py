@@ -9,6 +9,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+# 导入即注册平台处理器；不能依赖调用方先导入 url.py
+import vidlens.sources.x
+import vidlens.sources.youtube  # noqa: F401
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, JobCancelled, VidLensError
 from vidlens.models import (

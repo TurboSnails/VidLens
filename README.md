@@ -99,4 +99,7 @@ uv run ruff check . && uv run ruff format --check .   # lint 与格式
 uv run mypy src                                        # 类型检查（strict）
 uv run pytest                                          # 单元 + 集成测试（默认跳过 network、slow）
 uv run pytest -m slow                                  # 需要下载 whisper 模型的测试
+uv run pytest -m "network or slow" tests/canary -rs    # 真实平台巡检（联网）
 ```
+
+**定时巡检与依赖升级**：GitHub Actions 每周一用真实 YouTube / X 视频跑一遍 下载 → 转写 → 抽帧（`.github/workflows/canary.yml`，也可在 Actions 页手动运行）。定时巡检失败会自动开 issue，恢复后自动关闭。Dependabot 每天检查 yt-dlp 新版并开升级 PR，PR 上会跑同一套巡检，通过后再合并。

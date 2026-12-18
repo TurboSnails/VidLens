@@ -1,0 +1,139 @@
+"""定时巡检：用真实平台验证“解析 → 下载 → 转写 → 抽帧”仍然可用。
+
+默认跳过（network 标记），由 `.github/workflows/canary.yml` 每周定时运行，
+也会在 yt-dlp 升级 PR、`sources/` 改动时运行。本机手动运行：
+
+    uv run pytest -m network tests/canary -v -rs
+
+YouTube 对数据中心 IP 常触发人机验证，这种情况记为 skip（结果不确定），
+不算平台失效；其他任何错误都算失败。
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+
+from vidlens.config import Settings
+from vidlens.errors import ErrorCode, VidLensError
+from vidlens.media.keyframes import FfmpegFrameExtractor
+from vidlens.media.transcribe import MediaTranscriber
+from vidlens.models import (
+    CancelToken,
+    DownloadedMedia,
+    Platform,
+    ResolvedLink,
+    TranscriptSource,
+    VideoMeta,
+)
+from vidlens.sources.ytdlp import YtDlpSource
+
+pytestmark = pytest.mark.network
+
+# YouTube 第一个视频，19 秒，带英文字幕，极少变动
+YOUTUBE_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+# X 公开视频推文；任一可用即可，避免单条推文被删造成误报
+X_URLS = [
+    "https://twitter.com/CAF_Online/status/1349365911120195585",
+    "https://twitter.com/DavidToons_/status/1578353380363501568",
+]
+# 人机验证时每次尝试前的等待秒数（第一次不等）
+BOT_CHECK_WAITS_S = [0, 15, 45]
+
+
+def _noop(fraction: float, message: str) -> None:
+    pass
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings(data_dir=tmp_path / "data", whisper_model="tiny")
+
+
+def _is_bot_check(exc: VidLensError) -> bool:
+    return exc.code == ErrorCode.LOGIN_REQUIRED and "人机验证" in exc.message
+
+
+def _youtube_download(settings: Settings, dest: Path) -> tuple[VideoMeta, DownloadedMedia]:
+    """下载 YouTube 样例；人机验证时间隔递增重试，仍失败则 skip（结果不确定）。"""
+    source = YtDlpSource(settings)
+    last: VidLensError | None = None
+    for attempt, wait_s in enumerate(BOT_CHECK_WAITS_S):
+        if attempt:
+            time.sleep(wait_s)
+        try:
+            return _resolve_and_download(source, YOUTUBE_URL, Platform.YOUTUBE, dest)
+        except VidLensError as exc:
+            if not _is_bot_check(exc):
+                raise
+            last = exc
+    assert last is not None
+    pytest.skip(f"YouTube 连续 {len(BOT_CHECK_WAITS_S)} 次人机验证，结果不确定：{last.message}")
+
+
+def _resolve_and_download(
+    source: YtDlpSource, url: str, platform: Platform, dest: Path
+) -> tuple[VideoMeta, DownloadedMedia]:
+    meta = source.resolve(ResolvedLink(url=url, platform=platform))
+    media = source.download(meta, dest, _noop, CancelToken())
+    return meta, media
+
+
+def _assert_frames(
+    settings: Settings, media: DownloadedMedia, meta: VideoMeta, job_dir: Path
+) -> None:
+    frames = FfmpegFrameExtractor(settings).extract(
+        media.video_path, job_dir / "frames", meta.duration_s, _noop, CancelToken()
+    )
+    assert frames, "没有截出任何关键帧"
+    for f in frames:
+        assert (job_dir / f.path).is_file(), f"截图文件不存在：{f.path}"
+
+
+def test_youtube_download_subtitles_and_frames(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    job_dir = tmp_path / "yt"
+    meta, media = _youtube_download(settings, job_dir)
+
+    assert meta.title
+    assert meta.duration_s and meta.duration_s > 10
+    assert media.video_path.is_file() and media.video_path.stat().st_size > 0
+    assert media.subtitle_paths, "没有下载到字幕"
+
+    transcript = MediaTranscriber(settings).transcribe(media, _noop, CancelToken())
+    assert transcript.source == TranscriptSource.SUBTITLE
+    assert transcript.segments
+
+    _assert_frames(settings, media, meta, job_dir)
+
+
+@pytest.mark.slow
+def test_youtube_speech_recognition(tmp_path: Path) -> None:
+    """不给字幕，强制走 faster-whisper（同时覆盖 PyAV 兼容性）。"""
+    settings = _settings(tmp_path)
+    _, media = _youtube_download(settings, tmp_path / "yt")
+
+    no_subs = DownloadedMedia(video_path=media.video_path)
+    transcript = MediaTranscriber(settings).transcribe(no_subs, _noop, CancelToken())
+    assert transcript.source == TranscriptSource.ASR
+    assert transcript.segments
+    text = " ".join(s.text for s in transcript.segments).lower()
+    assert "elephant" in text or "trunk" in text, f"识别结果不含 elephant / trunk：{text!r}"
+
+
+def test_x_download_and_frames(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    source = YtDlpSource(settings)
+    errors: list[str] = []
+    for i, url in enumerate(X_URLS):
+        job_dir = tmp_path / f"x{i}"
+        try:
+            meta, media = _resolve_and_download(source, url, Platform.X, job_dir)
+        except VidLensError as exc:
+            errors.append(f"{url}: {exc.code} {exc.message}")
+            continue
+        assert media.video_path.is_file() and media.video_path.stat().st_size > 0
+        _assert_frames(settings, media, meta, job_dir)
+        return
+    pytest.fail("所有 X 样例都失败：\n" + "\n".join(errors))
