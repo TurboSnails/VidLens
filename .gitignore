@@ -19,3 +19,6 @@ data/
 
 # macOS
 .DS_Store
+
+# Agent 工作区
+.claude/worktrees/
