@@ -286,7 +286,7 @@ async function refreshDetail(jobId) {
   statusEl.textContent = stageName ? `${statusText} · ${stageName}` : statusText;
   info.appendChild(statusEl);
 
-  if (job.stage_message) {
+  if (job.stage_message && (job.status === "running" || job.status === "queued")) {
     const msgEl = document.createElement("p");
     msgEl.className = "detail-stage-message";
     msgEl.textContent = job.stage_message;
