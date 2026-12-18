@@ -6,6 +6,8 @@ readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "anthropic>=2.22",
+    # faster-whisper 1.2.x 调用 av.open(metadata_errors=...)，PyAV 19 移除了该参数
+    "av>=15,<19",
     "fastapi>=0.115",
     "faster-whisper>=1.2",
     "imagehash>=4.3",
