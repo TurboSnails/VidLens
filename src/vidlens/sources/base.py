@@ -3,7 +3,7 @@
 新增平台：在新模块中实现 PlatformHandler，调用 register() 注册，url.py 主逻辑无需改动。
 """
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from vidlens.models import Platform
 
@@ -19,6 +19,9 @@ class PlatformHandler(Protocol):
 
     extractor_names: list[str]
     """yt-dlp allowed_extractors 列表（仅受支持平台需要填写）。"""
+
+    extra_extractors: list[Any]
+    """需要通过 add_info_extractor 手动注册的 yt-dlp 提取器类（大多数平台为空列表）。"""
 
     def normalize(self, url: str) -> str | None:
         """把原始 URL 规范化为平台标准形式。
