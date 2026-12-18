@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+
+# VidLens 本地数据（视频、截图、文档）
+data/
+
+# 密钥与本地配置
+.env
+.env.*
+.claude/settings.local.json
+
+# macOS
+.DS_Store
