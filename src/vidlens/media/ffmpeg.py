@@ -1,6 +1,7 @@
 """ffmpeg/ffprobe 子进程薄封装。
 
 失败抛 VidLensError（FRAMES_FAILED），带超时。
+detect_scenes 和 grab_frame 支持可选取消（CancelToken）。
 """
 
 from __future__ import annotations
@@ -8,9 +9,12 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 
-from vidlens.errors import ErrorCode, VidLensError
+from vidlens.errors import ErrorCode, JobCancelled, VidLensError
+from vidlens.models import CancelToken
 
 
 def _run(
@@ -102,42 +106,81 @@ def has_audio(path: Path) -> bool:
         return False
 
 
-def detect_scenes(path: Path, threshold: float) -> list[float]:
+def detect_scenes(
+    path: Path,
+    threshold: float,
+    cancel: CancelToken | None = None,
+    timeout: float | None = None,
+) -> list[float]:
     """用 ffmpeg 场景切换滤镜检测切换时间点（秒）。
 
     使用 ``select='gt(scene,T)',showinfo`` 解析 stderr 中的 pts_time。
+    支持取消（``cancel``）和超时（``timeout``）：触发时 kill 子进程。
+    取消抛 ``JobCancelled``；超时抛 ``VidLensError(FRAMES_FAILED)``。
     """
+    effective_timeout = timeout if timeout is not None else 300.0
+    args = [
+        "ffmpeg",
+        "-i",
+        str(path),
+        "-vf",
+        f"select='gt(scene,{threshold})',showinfo",
+        "-f",
+        "null",
+        "-",
+    ]
     try:
-        result = subprocess.run(
-            [
-                "ffmpeg",
-                "-i",
-                str(path),
-                "-vf",
-                f"select='gt(scene,{threshold})',showinfo",
-                "-f",
-                "null",
-                "-",
-            ],
-            capture_output=True,
+        proc = subprocess.Popen(
+            args,
+            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
             text=True,
-            timeout=300.0,
-            check=False,
         )
     except FileNotFoundError as exc:
         raise VidLensError(ErrorCode.FRAMES_FAILED, "找不到 ffmpeg 命令") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise VidLensError(ErrorCode.FRAMES_FAILED, "场景检测超时") from exc
 
-    if result.returncode != 0:
+    # 在后台线程中读取 stderr，防止管道满阻塞
+    stderr_lines: list[str] = []
+
+    def _read_stderr() -> None:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            stderr_lines.append(line)
+
+    reader = threading.Thread(target=_read_stderr, daemon=True)
+    reader.start()
+
+    poll_interval = 0.2
+    start = time.monotonic()
+
+    while True:
+        retcode = proc.poll()
+        if retcode is not None:
+            break
+        elapsed = time.monotonic() - start
+        if elapsed >= effective_timeout:
+            proc.kill()
+            proc.wait()
+            raise VidLensError(ErrorCode.FRAMES_FAILED, "场景检测超时")
+        if cancel is not None and cancel.cancelled:
+            proc.kill()
+            proc.wait()
+            raise JobCancelled()
+        time.sleep(poll_interval)
+
+    reader.join(timeout=5.0)
+
+    if retcode != 0:
+        snippet = "".join(stderr_lines)[:300]
         raise VidLensError(
             ErrorCode.FRAMES_FAILED,
-            f"场景检测失败（退出码 {result.returncode}）：{result.stderr[:300]}",
+            f"场景检测失败（退出码 {retcode}）：{snippet}",
         )
 
     # showinfo 在 stderr 输出：pts_time:1.23456
+    stderr_text = "".join(stderr_lines)
     times: list[float] = []
-    for m in re.finditer(r"pts_time:([\d.]+)", result.stderr):
+    for m in re.finditer(r"pts_time:([\d.]+)", stderr_text):
         try:
             times.append(float(m.group(1)))
         except ValueError:
@@ -145,12 +188,22 @@ def detect_scenes(path: Path, threshold: float) -> list[float]:
     return sorted(times)
 
 
-def grab_frame(path: Path, t: float, out_path: Path, max_edge: int = 1280) -> None:
+def grab_frame(
+    path: Path,
+    t: float,
+    out_path: Path,
+    max_edge: int = 1280,
+    cancel: CancelToken | None = None,
+) -> None:
     """在时刻 t（秒）截一帧 JPEG，长边不超过 max_edge，不放大小图。
 
     按长边判断缩放，横版（iw≥ih）限制宽度，竖版（ih>iw）限制高度。
     长边已不超过 max_edge 时保持原始尺寸（不放大）。
+    支持可选取消（``cancel``）。
     """
+    if cancel is not None:
+        cancel.raise_if_cancelled()
+
     # gte(iw,ih) → 横版：宽为长边；否则 → 竖版：高为长边
     scale_expr = (
         f"scale=w='if(gte(iw,ih),min(iw,{max_edge}),-2)':h='if(gte(iw,ih),-2,min(ih,{max_edge}))'"

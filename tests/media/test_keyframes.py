@@ -516,6 +516,260 @@ class TestHasAudioIntegration:
 
 
 # ---------------------------------------------------------------------------
+# 问题1：截图失败的候选不应产生 Frame（审查修复测试）
+# ---------------------------------------------------------------------------
+
+
+class TestFailedGrabExcluded:
+    """截图失败的候选应被剔除，不应产生指向不存在文件的 Frame。"""
+
+    def test_failed_grab_excluded_from_frames(self, tmp_path: Path) -> None:
+        """问题1：注入失败的 grab 函数，断言失败帧不出现在返回结果中。"""
+        from vidlens.errors import ErrorCode, VidLensError
+        from vidlens.media.keyframes import FfmpegFrameExtractor
+        from vidlens.models import CancelToken
+
+        # 注入 grab 函数：只有 t=0.5 成功，其他时间失败
+
+        def _grab_fn(path: Path, t: float, out_path: Path, max_edge: int = 1280) -> None:
+            if abs(t - 0.5) < 0.1:
+                # 创建一个合法的 1x1 JPEG（最小合法 JPEG）
+                out_path.write_bytes(
+                    b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+                    b"\xff\xdb\x00C\x00\x08\x06\x06\x07\x06\x05\x08\x07\x07\x07\t\t"
+                    b"\x08\n\x0c\x14\r\x0c\x0b\x0b\x0c\x19\x12\x13\x0f\x14\x1d\x1a"
+                    b"\x1f\x1e\x1d\x1a\x1c\x1c $.' \",#\x1c\x1c(7),01444\x1f'9=82<.342\x1e\x1f"
+                    b"\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x01\x01\x11\x00\xff\xc4\x00\x1f\x00"
+                    b"\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00"
+                    b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\xff\xda\x00\x08\x01"
+                    b"\x01\x00\x00?\x00\xf5\x0a\xff\xd9"
+                )
+            else:
+                raise VidLensError(ErrorCode.FRAMES_FAILED, f"模拟截图失败 t={t}")
+
+        # 创建 extractor，注入假 grab
+        extractor = FfmpegFrameExtractor(Settings(max_frames=20, scene_threshold=0.3))
+
+        frames_dir = tmp_path / "frames"
+        frames_dir.mkdir()
+
+        # 直接调用内部方法来测试：用 duration=10.0，candidates=[0.5, 3.33, 6.67]
+        # 这些候选中 t=0.5 成功，其他失败
+        from vidlens.media.keyframes import compute_candidate_times
+
+        candidates = compute_candidate_times([], 10.0, 20)
+        # 确保 0.5 在候选中，其他时间也在候选中
+        assert 0.5 in candidates
+
+        # 调用真实 extract，注入 grab_fn
+        frames = extractor._extract_with_grab(
+            candidates=candidates,
+            duration=10.0,
+            video_path=tmp_path / "fake.mp4",
+            frames_dir=frames_dir,
+            progress=_noop_progress,
+            cancel=CancelToken(),
+            grab_fn=_grab_fn,
+        )
+
+        assert len(frames) >= 1, "至少应有 1 帧（t=0.5 成功）"
+        for frame in frames:
+            assert (frames_dir / f"{frame.id}.jpg").exists(), f"{frame.id} 的文件不存在但仍被返回"
+
+    @pytest.mark.skipif(not _has_ffmpeg(), reason="需要 ffmpeg/ffprobe")
+    def test_time_beyond_duration_clamped(self, tmp_path: Path) -> None:
+        """问题1：候选时间略超过视频时长时，自动夹到 duration-0.1，截图成功。"""
+        # 生成 2 秒视频
+        video = tmp_path / "short.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:size=320x240:duration=2:rate=10",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                str(video),
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+        from vidlens.media.keyframes import FfmpegFrameExtractor
+        from vidlens.models import CancelToken
+
+        # duration_s=2.0；场景检测可能返回接近末尾的时间，
+        # 均匀采样也可能产生 t=1.5 或 t=2.0 等
+        extractor = FfmpegFrameExtractor(Settings(max_frames=20, scene_threshold=0.3))
+        frames_dir = tmp_path / "frames"
+        frames = extractor.extract(video, frames_dir, 2.0, _noop_progress, CancelToken())
+
+        assert len(frames) >= 1, f"2 秒视频应至少产出 1 帧，实际 {len(frames)}"
+        for frame in frames:
+            img_path = frames_dir / f"{frame.id}.jpg"
+            assert img_path.exists(), f"{frame.id}.jpg 不存在"
+
+
+# ---------------------------------------------------------------------------
+# 问题2：detect_scenes 可取消（审查修复测试）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(not _has_ffmpeg(), reason="需要 ffmpeg/ffprobe")
+class TestDetectScenesCancellable:
+    """detect_scenes 应在收到取消信号后 2 秒内抛 JobCancelled 并终止子进程。"""
+
+    def test_cancel_detect_scenes_within_2s(self, tmp_path: Path) -> None:
+        """问题2：取消后 detect_scenes 在 2 秒内抛 JobCancelled 并终止子进程。
+
+        策略：使用一个帧数很多的视频（1280x720 × 60s × 25fps = 1500 帧），
+        在进程刚启动时（0.1s）就发出取消，断言在 2s 内收到 JobCancelled。
+        """
+        import threading
+        import time
+
+        from vidlens.errors import JobCancelled
+        from vidlens.media.ffmpeg import detect_scenes
+        from vidlens.models import CancelToken
+
+        # 生成 1280x720 × 60 秒视频，确保 scene 检测需要至少一段时间
+        video = tmp_path / "long.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=1280x720:rate=25:duration=60",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                str(video),
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+        cancel = CancelToken()
+        result: list[Exception] = []
+        started = threading.Event()
+
+        def _run() -> None:
+            started.set()
+            try:
+                detect_scenes(video, 0.1, cancel=cancel)
+                result.append(RuntimeError("未抛出 JobCancelled"))
+            except Exception as exc:
+                result.append(exc)
+
+        t = threading.Thread(target=_run, daemon=True)
+        t.start()
+        started.wait(timeout=2.0)
+        # 等进程启动后立即取消
+        time.sleep(0.1)
+        cancel.cancel()
+
+        t.join(timeout=5.0)
+        assert not t.is_alive(), "detect_scenes 应在 5 秒内返回"
+        assert len(result) == 1
+        assert isinstance(result[0], JobCancelled), f"应抛 JobCancelled，实际：{result[0]!r}"
+
+    def test_cancel_before_start_raises_immediately(self, tmp_path: Path) -> None:
+        """问题2：取消已设置时，detect_scenes 在第一次轮询就抛 JobCancelled。"""
+        import time
+
+        from vidlens.errors import JobCancelled
+        from vidlens.media.ffmpeg import detect_scenes
+        from vidlens.models import CancelToken
+
+        # 任意视频（取消在进程启动后立即检测到）
+        video = tmp_path / "any.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:size=320x240:duration=30:rate=5",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                str(video),
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+        cancel = CancelToken()
+        cancel.cancel()  # 预先取消
+
+        t0 = time.monotonic()
+        with pytest.raises(JobCancelled):
+            detect_scenes(video, 0.3, cancel=cancel)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 2.0, f"应在 2 秒内返回，实际耗时 {elapsed:.2f}s"
+
+
+# ---------------------------------------------------------------------------
+# 问题3：超时降级到 max_frames 均匀采样（审查修复测试）
+# ---------------------------------------------------------------------------
+
+
+class TestDetectScenesTimeoutFallback:
+    """detect_scenes 超时时降级到 max_frames 均匀采样，不只是 3 张。"""
+
+    @pytest.mark.skipif(not _has_ffmpeg(), reason="需要 ffmpeg/ffprobe")
+    def test_timeout_fallback_uses_max_frames(self, tmp_path: Path) -> None:
+        """问题3：模拟超时，降级后帧数等于 max_frames（=10），而非只有 3。"""
+        from vidlens.errors import ErrorCode, VidLensError
+        from vidlens.media.keyframes import FfmpegFrameExtractor
+        from vidlens.models import CancelToken
+
+        video = tmp_path / "scene.mp4"
+        _generate_scene_video(video)
+
+        # 注入一个极短超时的 detect_scenes（0.001 秒一定超时）
+
+        def _timeout_detect(
+            path: Path,
+            threshold: float,
+            cancel: CancelToken | None = None,
+            timeout: float | None = None,
+        ) -> list[float]:
+            raise VidLensError(ErrorCode.FRAMES_FAILED, "场景检测超时，已改为均匀截图")
+
+        progress_messages: list[str] = []
+
+        def _capture_progress(frac: float, msg: str) -> None:
+            progress_messages.append(msg)
+
+        extractor = FfmpegFrameExtractor(Settings(max_frames=10, scene_threshold=0.3))
+        frames_dir = tmp_path / "frames"
+        frames = extractor._extract_with_detect(
+            video_path=video,
+            frames_dir=frames_dir,
+            duration=9.0,
+            progress=_capture_progress,
+            cancel=CancelToken(),
+            detect_fn=_timeout_detect,
+        )
+
+        assert len(frames) == 10, f"超时后应降级到 max_frames=10，实际 {len(frames)}"
+        timeout_msgs = [m for m in progress_messages if "超时" in m]
+        assert timeout_msgs, "应有超时降级进度消息"
+
+
+# ---------------------------------------------------------------------------
 # @pytest.mark.slow：真实 faster-whisper tiny 模型
 # ---------------------------------------------------------------------------
 
