@@ -32,7 +32,7 @@ install() {
   url="$(git -C "$root" remote get-url origin)"
   gh_repo="$(gh repo view "$url" --json nameWithOwner --jq .nameWithOwner)"
   # launchd 只有最小 PATH：记下各工具所在目录
-  path_dirs="$(for t in git uv gh node ffmpeg; do dirname "$(command -v "$t")"; done | awk '!seen[$0]++' | paste -sd: -):/usr/bin:/bin:/usr/sbin:/sbin"
+  path_dirs="$(for t in git uv gh node ffmpeg ffprobe; do dirname "$(command -v "$t")"; done | awk '!seen[$0]++' | paste -sd: -):/usr/bin:/bin:/usr/sbin:/sbin"
 
   mkdir -p "$HOME_DIR" "$LOG_DIR" "$(dirname "$PLIST")"
   if [ ! -d "$CLONE/.git" ]; then
@@ -95,7 +95,7 @@ uninstall() {
 
 run_now() {
   launchctl kickstart -p "$DOMAIN/$LABEL"
-  echo "已触发，日志写入 $LOG_DIR"
+  echo "已触发，约 1 分钟后用 \"$0 status\" 查看结果（日志在 $LOG_DIR）"
 }
 
 status() {

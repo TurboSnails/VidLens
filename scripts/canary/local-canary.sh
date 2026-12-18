@@ -7,7 +7,7 @@
 # 环境变量：
 #   VIDLENS_CANARY_GH_REPO   报告 issue 的仓库（owner/name），安装时写入
 #   VIDLENS_CANARY_LOG_DIR   日志目录，默认 ~/Library/Logs/vidlens-canary
-#   VIDLENS_CANARY_DRY_RUN=1 只打印将执行的 gh / 通知命令，不真正执行（测试用）
+#   VIDLENS_CANARY_DRY_RUN=1 只打印将执行的 gh 写操作 / 通知命令，不真正执行（测试用）
 #   VIDLENS_CANARY_FORCE_FAIL=1 跳过测试直接按失败处理（测试告警流程用）
 set -uo pipefail
 
@@ -28,8 +28,9 @@ run() {
   fi
 }
 
+# 文本作为参数传入，不拼进 AppleScript 源码，避免引号 / 反斜杠破坏脚本
 notify() {
-  run osascript -e "display notification \"$1\" with title \"VidLens 本机巡检\""
+  run osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "VidLens 本机巡检"' -e 'end run' "$1"
 }
 
 {
@@ -48,6 +49,7 @@ status=$?
 # shellcheck disable=SC2012 # 文件名是时间戳
 ls -1t "$LOG_DIR"/*.log 2>/dev/null | tail -n +$((KEEP_LOGS + 1)) | while read -r old; do rm -f "$old"; done
 
+# 只读查询，dry-run 时也真实执行，以便演练与真实行为一致（只有写操作走 run）
 existing="$(gh issue list -R "$GH_REPO" --state open --search "in:title \"$TITLE\"" \
   --json number --jq '.[0].number // empty' 2>>"$LOG")"
 
