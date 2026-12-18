@@ -105,13 +105,21 @@ def build_user_content(
     # 2. 视频元数据
     platform_name = PLATFORM_NAMES.get(meta.platform, meta.platform)
     duration_str = format_timestamp(meta.duration_s) if meta.duration_s is not None else "未知"
+    # 本地上传：显示「来源文件」而非「链接」
+    from vidlens.models import Platform as _Platform
+
+    if meta.platform == _Platform.LOCAL:
+        local_display = meta.url.removeprefix("local:")
+        source_line = f"- **来源文件**：{local_display}"
+    else:
+        source_line = f"- **链接**：{meta.url}"
     meta_lines = [
         "## 视频信息",
         f"- **标题**：{meta.title or '（无标题）'}",
         f"- **作者**：{meta.uploader or '（未知）'}",
         f"- **平台**：{platform_name}",
         f"- **时长**：{duration_str}",
-        f"- **链接**：{meta.url}",
+        source_line,
     ]
     blocks.append({"type": "text", "text": "\n".join(meta_lines)})
 

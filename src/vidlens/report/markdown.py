@@ -275,7 +275,14 @@ def render_markdown(
     lines.append(f"- **平台**：{platform_name}")
     lines.append(f"- **作者**：{meta.uploader or '（未知）'}")
     lines.append(f"- **时长**：{duration_str}")
-    lines.append(f"- **原链接**：{video_url}")
+    # 本地上传：显示「来源文件」而非「原链接」
+    from vidlens.models import Platform as _Platform
+
+    if meta.platform == _Platform.LOCAL:
+        local_display = meta.url.removeprefix("local:")
+        lines.append(f"- **来源文件**：{local_display}")
+    else:
+        lines.append(f"- **原链接**：{video_url}")
     lines.append(f"- **分析时间**：{analyzed_str}")
     lines.append(f"- **类型判定**：{type_name}（置信度 {confidence_pct}%）  {analysis.type_reason}")
     lines.append(f"- **建议结论**：{rec_name}  {analysis.recommendation_reason}")

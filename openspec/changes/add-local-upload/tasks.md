@@ -4,11 +4,11 @@
 
 ## 2. 后端（Implementer）
 
-- [ ] 2.1 [backend] `sources/local.py`：`LocalFileSource`、显示名清洗、上传校验与 ffprobe 探测（视频流、时长）；验收：单测覆盖白名单、伪装文件、超时长、文件名含路径 / 控制字符 / 过长。
-- [ ] 2.2 [backend] `sources/routing.py`：`RoutingSource` 按平台分派；`wiring.py` 装配；验收：单测 + `test_wiring.py`。
-- [ ] 2.3 [backend] `JobManager.submit_upload` 与暂存目录清理（启动时）；`JobStore` 支持创建上传任务；验收：单测——提交后 `meta.json`/`media.json` 已写、任务入队并跑完；失败任务重试复用上传文件；完成后副本删除。
-- [ ] 2.4 [backend] `POST /api/uploads`：头部预检、流式写入与累计限额、断开清理、ffprobe 校验、错误码映射；`/api/health` 增上限字段；验收：API 测试覆盖 201、400×3、403、413（声明超限与累计超限）、507、断开后无残留、文件名路径穿越。
-- [ ] 2.5 [backend] `report/markdown.py`、`analysis/prompt.py` 对本地文件显示来源文件；验收：渲染测试。
+- [x] 2.1 [backend] `sources/local.py`：`LocalFileSource`、显示名清洗、上传校验与 ffprobe 探测（视频流、时长）；验收：单测覆盖白名单、伪装文件、超时长、文件名含路径 / 控制字符 / 过长。
+- [x] 2.2 [backend] `sources/routing.py`：`RoutingSource` 按平台分派；`wiring.py` 装配；验收：单测 + `test_wiring.py`。
+- [x] 2.3 [backend] `JobManager.submit_upload` 与暂存目录清理（启动时）；`JobStore` 支持创建上传任务；验收：单测——提交后 `meta.json`/`media.json` 已写、任务入队并跑完；失败任务重试复用上传文件；完成后副本删除。
+- [x] 2.4 [backend] `POST /api/uploads`：头部预检、流式写入与累计限额、断开清理、ffprobe 校验、错误码映射；`/api/health` 增上限字段；验收：API 测试覆盖 201、400×3、403、413（声明超限与累计超限）、507、断开后无残留、文件名路径穿越。
+- [x] 2.5 [backend] `report/markdown.py`、`analysis/prompt.py` 对本地文件显示来源文件；验收：渲染测试。
 
 ## 3. 前端（Implementer）
 
