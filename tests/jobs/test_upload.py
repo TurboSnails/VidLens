@@ -301,3 +301,27 @@ def test_manager_start_cleans_stale_parts(tmp_path: Path) -> None:
         manager.stop()
 
     assert not stale.exists()
+
+
+def test_submit_upload_move_failure_leaves_no_orphan_job(tmp_path: Path) -> None:
+    """移动暂存文件失败（如跨盘/权限）时，不留下孤儿任务，异常向上抛出。"""
+    from unittest.mock import patch
+
+    import pytest
+
+    settings = Settings(data_dir=tmp_path)
+    settings.jobs_dir.mkdir(parents=True)
+    settings.uploads_dir.mkdir(parents=True)
+    store = JobStore(settings.jobs_dir)
+    manager = build_manager(settings, store)
+    staged = settings.uploads_dir / "abc.part"
+    staged.write_bytes(b"fake video data")
+
+    with (
+        patch("vidlens.jobs.manager.shutil.move", side_effect=OSError(18, "cross-device")),
+        pytest.raises(OSError),
+    ):
+        manager.submit_upload("a.mp4", staged, (True, 10.0))
+
+    assert store.list() == []
+    assert list(settings.jobs_dir.iterdir()) == []

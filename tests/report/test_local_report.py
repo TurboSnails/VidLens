@@ -100,6 +100,27 @@ def test_markdown_local_header_unknown_author() -> None:
     assert "（未知）" in md
 
 
+def test_markdown_local_timestamps_are_plain_text() -> None:
+    """Scenario: 本地文件头部 —— 要点与截图的时间戳为纯文本，不生成跳转链接"""
+    from vidlens.analysis_schema import KeyPoint
+    from vidlens.models import Frame
+
+    meta = VideoMeta(
+        url="local:演示.mp4", platform=Platform.LOCAL, title="演示", uploader=None, duration_s=90.0
+    )
+    analysis = _make_analysis()
+    assert analysis.content is not None
+    analysis.content.key_points = [
+        KeyPoint(title="要点", detail="细节", timestamp_s=65.0, frame_ids=["F01"])
+    ]
+    frames = [Frame(id="F01", t=65.0, path="frames/F01.jpg")]
+    md = render_markdown(meta, _make_transcript(), frames, analysis, _ANALYZED_AT)
+
+    assert "01:05" in md
+    assert "[01:05](" not in md
+    assert "local:" not in md
+
+
 # ── Scenario: YouTube 头部回归 ───────────────────────────────────────────────
 
 

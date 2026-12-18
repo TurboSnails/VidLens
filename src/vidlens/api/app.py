@@ -245,6 +245,12 @@ def create_app(
 
         # ── 扩展名白名单 ────────────────────────────────────────────
         ext_no_dot = Path(display_name).suffix.lower().lstrip(".")
+        if not ext_no_dot:
+            supported = "、".join(sorted(UPLOAD_EXTENSIONS))
+            return _error_response(
+                ErrorCode.UNSUPPORTED_FILE,
+                f"无法识别文件格式（文件名缺少扩展名），支持的格式：{supported}",
+            )
         if ext_no_dot not in UPLOAD_EXTENSIONS:
             supported = "、".join(sorted(UPLOAD_EXTENSIONS))
             return _error_response(
@@ -262,13 +268,14 @@ def create_app(
                 declared_size = int(content_length_str)
             except ValueError:
                 declared_size = None
-            else:
-                if declared_size > max_bytes:
-                    return _error_response(
-                        ErrorCode.FILE_TOO_LARGE,
-                        f"文件大小（{declared_size // _MB} MB）超过上限"
-                        f"（{settings.max_upload_mb} MB），拒绝接收",
-                    )
+            if declared_size is not None and declared_size < 0:
+                declared_size = None  # 非法值视为未声明，磁盘预检按上限保守计算
+            if declared_size is not None and declared_size > max_bytes:
+                return _error_response(
+                    ErrorCode.FILE_TOO_LARGE,
+                    f"文件大小（{declared_size // _MB} MB）超过上限"
+                    f"（{settings.max_upload_mb} MB），拒绝接收",
+                )
 
         # ── 磁盘空间预检 ────────────────────────────────────────────
         def _check_disk() -> bool:

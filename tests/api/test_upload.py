@@ -363,15 +363,12 @@ def test_upload_multi_batch_content_intact(settings: Settings, store: JobStore) 
     assert list(settings.uploads_dir.glob("*.part")) == []
 
 
-def test_upload_client_disconnect_leaves_no_part(settings: Settings, store: JobStore) -> None:
-    """Scenario: 中断后无残留 —— 客户端中途断开，暂存的 .part 被删除。"""
+def _asgi_post(
+    app: object, headers: list[tuple[bytes, bytes]], messages: list[dict[str, object]]
+) -> int:
+    """绕过 HTTP 客户端直接驱动 ASGI 应用（用于断开连接、异常请求头等场景），返回状态码。"""
     import asyncio
 
-    app = _make_client(settings, store).app
-    messages: list[dict[str, object]] = [
-        {"type": "http.request", "body": b"x" * (5 * _MB), "more_body": True},
-        {"type": "http.disconnect"},
-    ]
     sent: list[dict[str, object]] = []
 
     async def receive() -> dict[str, object]:
@@ -390,14 +387,54 @@ def test_upload_client_disconnect_leaves_no_part(settings: Settings, store: JobS
         "raw_path": b"/api/uploads",
         "query_string": b"",
         "root_path": "",
-        "headers": [(b"host", b"testserver"), (b"x-filename", b"cut.mp4")],
+        "headers": [(b"host", b"testserver"), *headers],
         "client": ("127.0.0.1", 50000),
         "server": ("testserver", 80),
     }
-    with patch("vidlens.api.app.probe_video", _probe_ok):
-        asyncio.run(app(scope, receive, send))  # type: ignore[arg-type]
-
+    asyncio.run(app(scope, receive, send))  # type: ignore[operator]
     start = next(m for m in sent if m["type"] == "http.response.start")
-    assert start["status"] == 400
+    status = start["status"]
+    assert isinstance(status, int)
+    return status
+
+
+def test_upload_client_disconnect_leaves_no_part(settings: Settings, store: JobStore) -> None:
+    """Scenario: 中断后无残留 —— 客户端中途断开，暂存的 .part 被删除。"""
+    app = _make_client(settings, store).app
+    messages: list[dict[str, object]] = [
+        {"type": "http.request", "body": b"x" * (5 * _MB), "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    with patch("vidlens.api.app.probe_video", _probe_ok):
+        status = _asgi_post(app, [(b"x-filename", b"cut.mp4")], messages)
+
+    assert status == 400
     assert list(settings.uploads_dir.glob("*.part")) == []
     assert store.list() == []
+
+
+def test_upload_negative_content_length_uses_conservative_disk_check(
+    settings: Settings, store: JobStore
+) -> None:
+    """非法的负数 Content-Length 视为未声明：磁盘预检按上限计算，空间不足时仍返回 507。"""
+    import shutil as _shutil
+
+    app = _make_client(settings, store).app
+    fake_usage = _shutil.disk_usage(settings.uploads_dir)._replace(free=100 * _MB)
+    with patch("shutil.disk_usage", return_value=fake_usage):
+        status = _asgi_post(
+            app,
+            [(b"x-filename", b"video.mp4"), (b"content-length", b"-1")],
+            [{"type": "http.request", "body": b"data", "more_body": False}],
+        )
+    assert status == 507
+    assert list(settings.uploads_dir.glob("*.part")) == []
+
+
+def test_upload_filename_without_extension(client: TestClient) -> None:
+    """文件名清洗后没有扩展名 → 400 UNSUPPORTED_FILE，提示缺少扩展名。"""
+    resp = client.post("/api/uploads", content=b"data", headers={"X-Filename": "%00%01"})
+    assert resp.status_code == 400
+    body = resp.json()["error"]
+    assert body["code"] == ErrorCode.UNSUPPORTED_FILE
+    assert "扩展名" in body["message"]

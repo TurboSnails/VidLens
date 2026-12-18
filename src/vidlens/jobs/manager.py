@@ -3,6 +3,7 @@
 import contextlib
 import logging
 import queue
+import shutil
 import threading
 from pathlib import Path
 
@@ -116,37 +117,41 @@ class JobManager:
 
         job = self._store.create_upload(display_name)
         job_dir = self._store.job_dir(job.id)
+        try:
+            # 确定扩展名
+            ext = Path(display_name).suffix.lower()
+            if not ext:
+                ext = staged_path.suffix.lower()
 
-        # 确定扩展名
-        ext = Path(display_name).suffix.lower()
-        if not ext:
-            ext = staged_path.suffix.lower()
+            # 移动暂存文件到任务目录
+            upload_dir = job_dir / "upload"
+            upload_dir.mkdir(parents=True, exist_ok=True)
+            dest_path = upload_dir / f"source{ext}"
+            shutil.move(staged_path, dest_path)
 
-        # 移动暂存文件到任务目录
-        upload_dir = job_dir / "upload"
-        upload_dir.mkdir(parents=True, exist_ok=True)
-        dest_path = upload_dir / f"source{ext}"
-        staged_path.rename(dest_path)
+            # 预写 meta.json
+            _, duration = probe_result
+            title = Path(display_name).stem or display_name
+            meta = VideoMeta(
+                url=f"local:{display_name}",
+                platform=Platform.LOCAL,
+                title=title,
+                uploader=None,
+                duration_s=duration,
+            )
+            (job_dir / "meta.json").write_text(meta.model_dump_json(indent=2), encoding="utf-8")
 
-        # 预写 meta.json
-        _, duration = probe_result
-        title = Path(display_name).stem or display_name
-        meta = VideoMeta(
-            url=f"local:{display_name}",
-            platform=Platform.LOCAL,
-            title=title,
-            uploader=None,
-            duration_s=duration,
-        )
-        (job_dir / "meta.json").write_text(meta.model_dump_json(indent=2), encoding="utf-8")
+            # 更新 job.meta（让列表立即显示标题）
+            job.meta = meta
+            self._store.save(job)
 
-        # 更新 job.meta（让列表立即显示标题）
-        job.meta = meta
-        self._store.save(job)
-
-        # 预写 media.json
-        media = DownloadedMedia(video_path=dest_path.resolve())
-        (job_dir / "media.json").write_text(media.model_dump_json(indent=2), encoding="utf-8")
+            # 预写 media.json
+            media = DownloadedMedia(video_path=dest_path.resolve())
+            (job_dir / "media.json").write_text(media.model_dump_json(indent=2), encoding="utf-8")
+        except BaseException:
+            # 任务尚未入队：撤销已建的任务目录，避免留下无法运行的孤儿任务
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
 
         # 入队
         self._inc_pending()
