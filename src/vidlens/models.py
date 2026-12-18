@@ -18,8 +18,8 @@ from vidlens.errors import JobCancelled
 class Platform(StrEnum):
     YOUTUBE = "youtube"
     X = "x"
-    # 已知但 MVP 未支持
     DOUYIN = "douyin"
+    # 已知但暂未支持
     WEIXIN_CHANNELS = "weixin_channels"
     BILIBILI = "bilibili"
     XIAOHONGSHU = "xiaohongshu"
@@ -27,7 +27,9 @@ class Platform(StrEnum):
     LOCAL = "local"
 
 
-SUPPORTED_PLATFORMS: frozenset[Platform] = frozenset({Platform.YOUTUBE, Platform.X})
+SUPPORTED_PLATFORMS: frozenset[Platform] = frozenset(
+    {Platform.YOUTUBE, Platform.X, Platform.DOUYIN}
+)
 
 PLATFORM_NAMES: dict[Platform, str] = {
     Platform.YOUTUBE: "YouTube",

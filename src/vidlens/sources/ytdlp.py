@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 # 导入即注册平台处理器；不能依赖调用方先导入 url.py
+import vidlens.sources.douyin
 import vidlens.sources.x
 import vidlens.sources.youtube  # noqa: F401
 from vidlens.config import Settings
@@ -79,7 +80,27 @@ _ERROR_MAP: list[tuple[list[str], ErrorCode, str]] = [
 
 
 def _map_ydl_error(exc: Exception) -> VidLensError:
-    """把 yt-dlp 异常映射为 VidLensError。"""
+    """把 yt-dlp 异常映射为 VidLensError。
+
+    优先从 VidLensExtractorError 解包原始 VidLensError（携带抖音等平台给出的原因文本）；
+    其余错误按关键词映射表处理，兜底 DOWNLOAD_FAILED。
+    """
+    # 先尝试从 VidLensExtractorError 解包原始 VidLensError。
+    # 检查范围：exc 本身、exc_info[1]、__cause__、__context__（yt-dlp 版本不同，包装方式有差异）
+    _candidates: list[BaseException] = [exc]
+    if isinstance(exc, _DownloadError):
+        exc_info = getattr(exc, "exc_info", None)
+        if exc_info is not None and len(exc_info) >= 2 and exc_info[1] is not None:
+            _candidates.append(exc_info[1])
+    if exc.__cause__ is not None:
+        _candidates.append(exc.__cause__)
+    if exc.__context__ is not None:
+        _candidates.append(exc.__context__)
+    for _candidate in _candidates:
+        vidlens_err = getattr(_candidate, "vidlens_error", None)
+        if isinstance(vidlens_err, VidLensError):
+            return vidlens_err
+
     msg = str(exc).lower()
     for keywords, code, description in _ERROR_MAP:
         if any(kw in msg for kw in keywords):
@@ -122,6 +143,7 @@ class YtDlpSource:
         opts = self._base_opts(link.platform, download=False)
         try:
             with self._ydl_factory(opts) as ydl:
+                self._register_extra_extractors(ydl, link.platform)
                 info = ydl.extract_info(link.url, download=False)
         except (_DownloadError, _ExtractorError) as exc:
             raise _map_ydl_error(exc) from exc
@@ -155,8 +177,14 @@ class YtDlpSource:
 
         uploader = info.get("uploader") or info.get("channel") or info.get("uploader_id")
 
+        # 抖音：VideoMeta.url 使用 info["webpage_url"]（规范化的作品页 URL）
+        # 供后续 download() 使用，避免使用短链
+        video_url = link.url
+        if link.platform == Platform.DOUYIN and info.get("webpage_url"):
+            video_url = str(info["webpage_url"])
+
         return VideoMeta(
-            url=link.url,
+            url=video_url,
             platform=link.platform,
             video_id=info.get("id") or None,
             title=info.get("title") or None,
@@ -193,14 +221,16 @@ class YtDlpSource:
             }
         )
         try:
-            info = self._run_download(meta.url, dest_dir, opts, progress, cancel)
+            info = self._run_download(meta.url, dest_dir, opts, progress, cancel, meta.platform)
         except _SubtitleDownloadError as sub_err:
             # Issue 4: 字幕下载失败 → 降级重试，不下载字幕
             logger.warning("字幕下载失败（%s），降级为无字幕重试", sub_err.original)
             _cleanup_partial(dest_dir)
             opts_no_sub = dict(opts)
             opts_no_sub["writesubtitles"] = False
-            info = self._run_download(meta.url, dest_dir, opts_no_sub, progress, cancel)
+            info = self._run_download(
+                meta.url, dest_dir, opts_no_sub, progress, cancel, meta.platform
+            )
             return self._collect_result(dest_dir, info, with_subtitles=False)
 
         return self._collect_result(dest_dir, info, with_subtitles=True)
@@ -212,6 +242,7 @@ class YtDlpSource:
         opts: dict[str, Any],
         progress: ProgressCallback,
         cancel: CancelToken,
+        platform: Platform | None = None,
     ) -> dict[str, Any] | None:
         """执行一次 yt-dlp 下载，返回 info dict（含 requested_downloads）。
 
@@ -261,6 +292,7 @@ class YtDlpSource:
 
         try:
             with self._ydl_factory(opts) as ydl:
+                self._register_extra_extractors(ydl, platform)
                 # Issue 5: 用 extract_info(download=True) 以获取 requested_downloads 中的 filepath
                 info = ydl.extract_info(url, download=True)
         except _CancelSignal:
@@ -342,6 +374,18 @@ class YtDlpSource:
     # ------------------------------------------------------------------
     # 内部辅助
     # ------------------------------------------------------------------
+
+    def _register_extra_extractors(self, ydl: Any, platform: Platform | None) -> None:
+        """为平台注册额外的 yt-dlp 提取器实例（如抖音自定义 IE）。
+
+        在 YoutubeDL 构造后、extract_info 调用前执行。
+        """
+        if platform is None:
+            return
+        handler = get_handler(platform)
+        if handler is not None:
+            for ie_cls in handler.extra_extractors:
+                ydl.add_info_extractor(ie_cls())
 
     def _base_opts(self, platform: Platform, *, download: bool) -> dict[str, Any]:
         """构造基础 yt-dlp 选项。

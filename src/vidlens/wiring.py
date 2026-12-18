@@ -26,6 +26,7 @@ def build_manager(settings: Settings) -> JobManager:
         {
             Platform.YOUTUBE: ytdlp_source,
             Platform.X: ytdlp_source,
+            Platform.DOUYIN: ytdlp_source,
             Platform.LOCAL: local_source,
         }
     )

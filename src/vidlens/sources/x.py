@@ -1,6 +1,7 @@
 """X（Twitter）平台处理器。"""
 
 import re
+from typing import Any
 from urllib.parse import urlsplit
 
 from vidlens.models import Platform
@@ -33,6 +34,7 @@ class _XHandler:
             "twitter:broadcast",
             "twitter:shortener",
         ]
+        self.extra_extractors: list[Any] = []
 
     def normalize(self, url: str) -> str | None:
         """规范化为 https://x.com/<user>/status/<id>。

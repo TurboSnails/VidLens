@@ -36,6 +36,11 @@ class FakeYDL:
         self._raise_exc = raise_exc
         self.params: dict[str, Any] = {}
         self.download_called_with: list[str] = []
+        self.registered_extractors: list[Any] = []
+
+    def add_info_extractor(self, ie: Any) -> None:
+        """记录通过 add_info_extractor 注册的提取器实例。"""
+        self.registered_extractors.append(ie)
 
     def extract_info(self, url: str, download: bool = True) -> dict[str, Any] | None:
         if download:
@@ -511,8 +516,10 @@ class TestSecurity:
         settings = Settings()
         source = YtDlpSource(settings=settings, ydl_factory=factory)
 
-        # 构造一个没有注册处理器的平台链接
-        link = ResolvedLink(url="https://www.youtube.com/watch?v=abc", platform=Platform.DOUYIN)
+        # 临时注销 BILIBILI 处理器来模拟"无处理器"情况（BILIBILI 不在 SUPPORTED_PLATFORMS）
+        # 或者直接使用一个实际没有注册处理器的平台
+        # Platform.BILIBILI 没有注册处理器（只在 _UNSUPPORTED_BASE_DOMAINS）
+        link = ResolvedLink(url="https://www.bilibili.com/video/BV1xx", platform=Platform.BILIBILI)
         with pytest.raises(VidLensError) as exc_info:
             source.resolve(link)
         assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
@@ -787,6 +794,171 @@ class TestProgressExcludesSubtitles:
         assert any(0 < v < 1.0 for v in progress_values), (
             f"期望有 0~1.0 之间的进度值，实际: {progress_values}"
         )
+
+
+# ---------------------------------------------------------------------------
+# 抖音：extra_extractors 注册 & VidLensExtractorError 解包
+# ---------------------------------------------------------------------------
+
+
+class TestDouyinIntegration:
+    def test_douyin_registers_douyin_share_ie(self) -> None:
+        """YtDlpSource.resolve 对抖音任务注册 DouyinShareIE，allowed_extractors == []"""
+        from vidlens.sources.douyin_ie import DouyinShareIE
+
+        fake_instances: list[FakeYDL] = []
+        opts_captured: list[dict[str, Any]] = []
+
+        def factory(opts: dict[str, Any]) -> FakeYDL:
+            opts_captured.append(opts)
+            fake = FakeYDL(
+                info={
+                    "id": "6961737553342991651",
+                    "title": "测试视频",
+                    "webpage_url": "https://www.douyin.com/video/6961737553342991651",
+                }
+            )
+            fake_instances.append(fake)
+            return fake
+
+        settings = Settings()
+        source = YtDlpSource(settings=settings, ydl_factory=factory)
+        link = ResolvedLink(url="https://v.douyin.com/AbCd1234/", platform=Platform.DOUYIN)
+        source.resolve(link)
+
+        assert opts_captured, "factory 应被调用"
+        assert opts_captured[0]["allowed_extractors"] == [], "抖音应使用空 allowed_extractors"
+        assert fake_instances, "FakeYDL 应被创建"
+        ie_types = [type(ie) for ie in fake_instances[0].registered_extractors]
+        assert DouyinShareIE in ie_types, "DouyinShareIE 应被注册"
+
+    def test_douyin_download_registers_douyin_share_ie(self, tmp_path: Path) -> None:
+        """YtDlpSource.download 对抖音任务同样注册 DouyinShareIE，allowed_extractors == []"""
+        from vidlens.models import VideoMeta
+        from vidlens.sources.douyin_ie import DouyinShareIE
+
+        (tmp_path / "video.mp4").write_bytes(b"fake mp4")
+        fake_instances: list[FakeYDL] = []
+        opts_captured: list[dict[str, Any]] = []
+
+        def factory(opts: dict[str, Any]) -> FakeYDL:
+            opts_captured.append(opts)
+            fake = FakeYDL(info={})
+            fake.download = lambda urls: None  # type: ignore[method-assign]
+            fake_instances.append(fake)
+            return fake
+
+        source = YtDlpSource(settings=Settings(), ydl_factory=factory)
+        meta = VideoMeta(
+            url="https://www.douyin.com/video/6961737553342991651", platform=Platform.DOUYIN
+        )
+        source.download(meta, tmp_path, lambda f, m: None, CancelToken())
+
+        assert opts_captured and opts_captured[0]["allowed_extractors"] == []
+        ie_types = [type(ie) for ie in fake_instances[0].registered_extractors]
+        assert DouyinShareIE in ie_types
+
+    def test_youtube_does_not_register_extra_extractors(self) -> None:
+        """YouTube 任务不注册额外提取器"""
+        fake_instances: list[FakeYDL] = []
+
+        def factory(opts: dict[str, Any]) -> FakeYDL:
+            fake = FakeYDL(info={"id": "abc", "title": "Test"})
+            fake_instances.append(fake)
+            return fake
+
+        settings = Settings()
+        source = YtDlpSource(settings=settings, ydl_factory=factory)
+        source.resolve(
+            ResolvedLink(
+                url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                platform=Platform.YOUTUBE,
+            )
+        )
+        assert fake_instances[0].registered_extractors == []
+
+    def test_x_does_not_register_extra_extractors(self) -> None:
+        """X 任务不注册额外提取器"""
+        fake_instances: list[FakeYDL] = []
+
+        def factory(opts: dict[str, Any]) -> FakeYDL:
+            fake = FakeYDL(info={"id": "abc", "title": "Test"})
+            fake_instances.append(fake)
+            return fake
+
+        settings = Settings()
+        source = YtDlpSource(settings=settings, ydl_factory=factory)
+        source.resolve(
+            ResolvedLink(
+                url="https://x.com/user/status/1234567890",
+                platform=Platform.X,
+            )
+        )
+        assert fake_instances[0].registered_extractors == []
+
+    def test_douyin_resolve_uses_webpage_url(self) -> None:
+        """抖音 resolve 返回的 VideoMeta.url 使用 info['webpage_url']（规范化作品页）"""
+        webpage_url = "https://www.douyin.com/video/6961737553342991651"
+
+        def factory(opts: dict[str, Any]) -> FakeYDL:
+            return FakeYDL(
+                info={
+                    "id": "6961737553342991651",
+                    "title": "测试",
+                    "webpage_url": webpage_url,
+                }
+            )
+
+        settings = Settings()
+        source = YtDlpSource(settings=settings, ydl_factory=factory)
+        link = ResolvedLink(url="https://v.douyin.com/AbCd1234/", platform=Platform.DOUYIN)
+        meta = source.resolve(link)
+        assert meta.url == webpage_url, "VideoMeta.url 应使用 webpage_url，而非原始短链"
+
+    def test_vidlens_extractor_error_unwrapped_in_resolve(self) -> None:
+        """VidLensExtractorError 携带的 VidLensError 被 _map_ydl_error 原样返回"""
+        from vidlens.sources.douyin_ie import VidLensExtractorError
+
+        original_error = VidLensError(
+            ErrorCode.VIDEO_UNAVAILABLE, "该抖音作品无法观看：抱歉，作品不见了"
+        )
+        extractor_error = VidLensExtractorError(original_error)
+
+        import yt_dlp.utils as u
+
+        download_error = u.DownloadError("vidlens:douyin: VIDEO_UNAVAILABLE: ...")
+        download_error.exc_info = (type(extractor_error), extractor_error, None)  # type: ignore[attr-defined]
+
+        def factory(opts: dict[str, Any]) -> FakeYDL:
+            return FakeYDL(raise_exc=download_error)
+
+        settings = Settings()
+        source = YtDlpSource(settings=settings, ydl_factory=factory)
+        link = ResolvedLink(url="https://v.douyin.com/AbCd1234/", platform=Platform.DOUYIN)
+
+        with pytest.raises(VidLensError) as exc_info:
+            source.resolve(link)
+        err = exc_info.value
+        # 应该是原始 VidLensError，而非关键词映射产生的
+        assert err.code == ErrorCode.VIDEO_UNAVAILABLE
+        assert "抱歉，作品不见了" in err.message
+
+    def test_map_ydl_error_unwraps_via_cause(self) -> None:
+        """__cause__ 链中的 VidLensExtractorError 也能被解包"""
+        from vidlens.sources.douyin_ie import VidLensExtractorError
+        from vidlens.sources.ytdlp import _map_ydl_error
+
+        original_error = VidLensError(ErrorCode.NO_VIDEO, "该抖音作品是图文，暂只支持视频作品。")
+        extractor_error = VidLensExtractorError(original_error)
+
+        import yt_dlp.utils as u
+
+        download_error = u.DownloadError("vidlens:douyin: ...")
+        download_error.__cause__ = extractor_error  # type: ignore[attr-defined]
+
+        result = _map_ydl_error(download_error)
+        assert result.code == ErrorCode.NO_VIDEO
+        assert "图文" in result.message
 
 
 def test_ytdlp_source_registers_platform_handlers_on_its_own() -> None:

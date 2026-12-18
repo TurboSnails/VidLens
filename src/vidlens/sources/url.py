@@ -8,13 +8,14 @@
 
 import re
 
+import vidlens.sources.douyin
 import vidlens.sources.x
 
 # 注册平台处理器（side-effect import）
 import vidlens.sources.youtube  # noqa: F401
 from vidlens.errors import ErrorCode, VidLensError
 from vidlens.models import PLATFORM_NAMES, SUPPORTED_PLATFORMS, Platform, ResolvedLink
-from vidlens.sources.base import get_handler_for_domain
+from vidlens.sources.base import all_known_domains, get_handler_for_domain
 
 # 匹配 http(s) URL，停在中文标点、全角括号、空白或行尾
 # 允许普通 URL 字符（路径/查询/片段），遇到中文标点等截断
@@ -28,12 +29,10 @@ _TRAILING_PUNCT = re.compile(r"[)\]}>\"'.,:;!?]+$")
 
 # 已知未支持平台：(基础域名, Platform)
 # 匹配规则：host == 基础域名  OR  host.endswith('.' + 基础域名)
-# 覆盖子域（www.douyin.com、m.bilibili.com 等），同时不误判 evil-douyin.com。
+# 覆盖子域（m.bilibili.com 等），同时不误判 evil-bilibili.com。
 # 微信视频号只限 channels.weixin.qq.com 及其子域（不要把整个 weixin.qq.com 当视频号）。
+# 注意：抖音已移至受支持平台，不再在此列出。
 _UNSUPPORTED_BASE_DOMAINS: list[tuple[str, Platform]] = [
-    # 抖音
-    ("douyin.com", Platform.DOUYIN),
-    ("iesdouyin.com", Platform.DOUYIN),
     # 微信视频号（精确：channels.weixin.qq.com，不含 weixin.qq.com）
     ("channels.weixin.qq.com", Platform.WEIXIN_CHANNELS),
     # B 站
@@ -51,6 +50,14 @@ def _match_unsupported(host: str) -> Platform | None:
         if host == base or host.endswith("." + base):
             return platform
     return None
+
+
+def _is_subdomain_of_known_handler(host: str) -> bool:
+    """返回 True 当且仅当 host 是已注册处理器某个域名的子域（但本身不在处理器中）。
+
+    用于拦截受支持平台的不支持子域（如 live.douyin.com），给出「只支持单个视频」的提示。
+    """
+    return any(host.endswith("." + domain) for domain in all_known_domains())
 
 
 def _extract_urls(text: str) -> list[str]:
@@ -123,6 +130,13 @@ def parse_input(text: str) -> ResolvedLink:
                 )
             return ResolvedLink(url=canonical, platform=handler.platform)
 
+        # 受支持平台域名的子域但处理器不认的主机（如 live.douyin.com）→ 只支持单个视频
+        if _is_subdomain_of_known_handler(host):
+            raise VidLensError(
+                ErrorCode.UNSUPPORTED_URL,
+                "只支持单个视频的链接，该子域名暂不支持。",
+            )
+
         # 记录第一个未知 URL
         if first_unknown_url is None:
             first_unknown_url = url
@@ -131,7 +145,7 @@ def parse_input(text: str) -> ResolvedLink:
     if first_unknown_url is not None:
         raise VidLensError(
             ErrorCode.UNSUPPORTED_URL,
-            "该链接所属平台暂不支持，目前仅支持 YouTube 和 X（Twitter）视频。",
+            "该链接所属平台暂不支持，目前仅支持 YouTube、X（Twitter）和抖音视频。",
         )
 
     # 不应到达，但防御性处理

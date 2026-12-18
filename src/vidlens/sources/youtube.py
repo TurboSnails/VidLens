@@ -1,6 +1,7 @@
 """YouTube 平台处理器。"""
 
 import re
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from vidlens.models import Platform
@@ -23,6 +24,7 @@ class _YouTubeHandler:
             }
         )
         self.extractor_names: list[str] = ["youtube"]
+        self.extra_extractors: list[Any] = []
 
     def normalize(self, url: str) -> str | None:
         """提取视频 ID 并规范化为 https://www.youtube.com/watch?v=<ID>。
