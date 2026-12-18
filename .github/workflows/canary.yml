@@ -70,8 +70,9 @@ jobs:
               gh issue comment "$existing" --body "巡检已恢复正常：$RUN_URL"
               gh issue close "$existing"
             fi
-          elif [ "$RESULT" = "failure" ]; then
-            body="巡检失败：$RUN_URL
+          elif [ "$RESULT" = "failure" ] || [ "$RESULT" = "cancelled" ]; then
+            # cancelled 也告警：超时（下载卡住）同样表现为 cancelled
+            body="巡检失败（结果：$RESULT）：$RUN_URL
 
           常见原因：平台改版导致 yt-dlp 失效（等待或合并 yt-dlp 升级 PR）、样例视频被删除（更新 tests/canary/test_canary.py 中的链接）、依赖不兼容。"
             if [ -n "$existing" ]; then

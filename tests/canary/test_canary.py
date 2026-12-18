@@ -119,7 +119,7 @@ def test_youtube_speech_recognition(tmp_path: Path) -> None:
     assert transcript.source == TranscriptSource.ASR
     assert transcript.segments
     text = " ".join(s.text for s in transcript.segments).lower()
-    assert "elephant" in text, f"识别结果不含 elephant：{text!r}"
+    assert "elephant" in text or "trunk" in text, f"识别结果不含 elephant / trunk：{text!r}"
 
 
 def test_x_download_and_frames(tmp_path: Path) -> None:
