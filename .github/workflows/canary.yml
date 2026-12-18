@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
-      - uses: actions/setup-node@v4 # yt-dlp 解 YouTube 签名需要 JS 运行时
+      - uses: actions/setup-node@v7 # yt-dlp 解 YouTube 签名需要 JS 运行时
         with:
           node-version: "24"
       - name: Install ffmpeg (Linux)
