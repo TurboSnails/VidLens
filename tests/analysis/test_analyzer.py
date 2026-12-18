@@ -1,0 +1,515 @@
+"""测试 analysis/analyzer.py：ClaudeAnalyzer 行为。
+
+Spec 场景覆盖：
+- 产品演示视频：分析结果类型为 project，置信度在 [0,1]
+- 内容型结果：含一句话总结、核心观点、要点等字段
+- 给出建议：结果包含建议值与理由
+- 引用不存在的截图：引用被移除，要点本身保留
+- 未配置凭据：LLM_NOT_CONFIGURED，说明提到 ant auth login/ANTHROPIC_API_KEY
+- 模型拒答：ANALYSIS_REFUSED
+- max_tokens 截断：ANALYSIS_INCOMPLETE
+- APIStatusError：LLM_ERROR，附状态码与 request_id
+- APIConnectionError：LLM_ERROR
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import anthropic
+import httpx2
+import pytest
+from PIL import Image
+
+from vidlens.analysis.analyzer import ClaudeAnalyzer
+from vidlens.analysis_schema import (
+    ContentAnalysis,
+    Difficulty,
+    Feature,
+    KeyPoint,
+    PageBreakdown,
+    ProjectAnalysis,
+    Quote,
+    Recommendation,
+    TechGuess,
+    VideoAnalysis,
+    VideoType,
+)
+from vidlens.config import Settings
+from vidlens.errors import ErrorCode, VidLensError
+from vidlens.models import (
+    Frame,
+    Platform,
+    Transcript,
+    TranscriptSegment,
+    TranscriptSource,
+    VideoMeta,
+)
+
+# ── 测试夹具 ────────────────────────────────────────────────────────────────
+
+
+def _make_settings() -> Settings:
+    return Settings(model="claude-opus-5-5", effort="medium")
+
+
+def _make_meta() -> VideoMeta:
+    return VideoMeta(
+        url="https://www.youtube.com/watch?v=test123",
+        platform=Platform.YOUTUBE,
+        title="测试视频",
+        uploader="测试用户",
+        duration_s=120.0,
+    )
+
+
+def _make_frames(n: int, tmp_path: Path) -> list[Frame]:
+    """生成 n 个测试截图帧，使用 Pillow 创建真实 JPEG。"""
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir(exist_ok=True)
+    frames = []
+    for i in range(n):
+        fid = f"F{i + 1:02d}"
+        fname = f"{fid}.jpg"
+        img = Image.new("RGB", (10, 10), color=(i * 10, 0, 0))
+        img.save(frames_dir / fname, format="JPEG")
+        frames.append(Frame(id=fid, t=float(i * 10), path=f"frames/{fname}"))
+    return frames
+
+
+def _make_transcript() -> Transcript:
+    return Transcript(
+        source=TranscriptSource.SUBTITLE,
+        language="zh",
+        segments=[TranscriptSegment(start=0.0, end=10.0, text="测试内容")],
+    )
+
+
+def _project_analysis() -> ProjectAnalysis:
+    return ProjectAnalysis(
+        product_summary="这是一个测试产品",
+        features=[Feature(name="功能A", description="功能A说明", frame_ids=["F01"])],
+        pages=[PageBreakdown(name="首页", description="首页说明", frame_ids=["F01"])],
+        interaction_flow=["步骤1", "步骤2"],
+        tech_stack=[TechGuess(item="React", evidence="界面使用了React组件")],
+        difficulty=Difficulty.MEDIUM,
+        difficulty_reason="中等复杂度",
+        worth_building="值得做",
+        differentiation=["差异化方向1"],
+    )
+
+
+def _content_analysis() -> ContentAnalysis:
+    return ContentAnalysis(
+        one_liner="这是一个内容型视频",
+        core_views=["观点1", "观点2"],
+        key_points=[
+            KeyPoint(
+                title="要点1",
+                detail="要点1详情",
+                timestamp_s=10.0,
+                frame_ids=["F01"],
+            )
+        ],
+        quotes=[Quote(text="金句1", timestamp_s=5.0)],
+        audience=["技术人员"],
+        worth_deeper="值得深入",
+        extensions=["延伸方向1"],
+    )
+
+
+def _make_project_response(confidence: float = 0.9) -> VideoAnalysis:
+    return VideoAnalysis(
+        video_type=VideoType.PROJECT,
+        confidence=confidence,
+        type_reason="界面演示明显",
+        recommendation=Recommendation.NEW_PROJECT_REFERENCE,
+        recommendation_reason="可以参考",
+        summary="产品摘要",
+        project=_project_analysis(),
+        content=None,
+    )
+
+
+def _make_content_response() -> VideoAnalysis:
+    return VideoAnalysis(
+        video_type=VideoType.CONTENT,
+        confidence=0.85,
+        type_reason="知识分享类",
+        recommendation=Recommendation.CONTENT_SUMMARY,
+        recommendation_reason="适合做内容汇总",
+        summary="内容摘要",
+        project=None,
+        content=_content_analysis(),
+    )
+
+
+class _FakeResponse:
+    """模拟 ParsedBetaMessage 返回值。"""
+
+    def __init__(
+        self,
+        stop_reason: str = "end_turn",
+        parsed_output: VideoAnalysis | None = None,
+        request_id: str | None = "req_test123",
+    ) -> None:
+        self.stop_reason = stop_reason
+        self._parsed_output = parsed_output
+        self._request_id = request_id
+
+    @property
+    def parsed_output(self) -> VideoAnalysis | None:
+        return self._parsed_output
+
+
+class _FakeBetaMessages:
+    """模拟 client.beta.messages。"""
+
+    def __init__(self, response: _FakeResponse | Exception) -> None:
+        self._response = response
+
+    def parse(self, **kwargs: Any) -> _FakeResponse:
+        if isinstance(self._response, Exception):
+            raise self._response
+        return self._response
+
+
+class _FakeBeta:
+    def __init__(self, response: _FakeResponse | Exception) -> None:
+        self.messages = _FakeBetaMessages(response)
+
+
+class _FakeClient:
+    """模拟 anthropic.Anthropic 客户端（不发真实请求）。"""
+
+    def __init__(self, response: _FakeResponse | Exception) -> None:
+        self.beta = _FakeBeta(response)
+
+
+def _analyzer(response: _FakeResponse | Exception) -> ClaudeAnalyzer:
+    """创建使用 FakeClient 的分析器。"""
+    return ClaudeAnalyzer(
+        settings=_make_settings(),
+        client_factory=lambda: _FakeClient(response),
+    )
+
+
+# ── 正常场景 ─────────────────────────────────────────────────────────────────
+
+
+class TestProductDemoVideo:
+    def test_project_type_returned(self, tmp_path: Path) -> None:
+        """Spec 场景：产品演示视频 → 分析结果类型为 project，置信度在 [0, 1]。"""
+        fake = _FakeResponse(parsed_output=_make_project_response(confidence=0.9))
+        result = _analyzer(fake).analyze(
+            _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
+        )
+
+        assert result.video_type == VideoType.PROJECT
+        assert 0.0 <= result.confidence <= 1.0
+
+    def test_project_has_project_field(self, tmp_path: Path) -> None:
+        """项目型结果应包含 project 字段。"""
+        result = _analyzer(_FakeResponse(parsed_output=_make_project_response())).analyze(
+            _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
+        )
+        assert result.project is not None
+
+
+class TestContentTypeResult:
+    def test_content_type_has_all_fields(self, tmp_path: Path) -> None:
+        """Spec 场景：内容型结果含一句话总结、核心观点、要点列表、金句、适合人群和延伸方向。"""
+        result = _analyzer(_FakeResponse(parsed_output=_make_content_response())).analyze(
+            _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
+        )
+
+        assert result.video_type == VideoType.CONTENT
+        assert result.content is not None
+        content = result.content
+        assert isinstance(content.one_liner, str)
+        assert isinstance(content.core_views, list)
+        assert isinstance(content.key_points, list)
+        assert isinstance(content.quotes, list)
+        assert isinstance(content.audience, list)
+        assert isinstance(content.extensions, list)
+
+
+class TestRecommendation:
+    def test_recommendation_present(self, tmp_path: Path) -> None:
+        """Spec 场景：给出建议 → 结果中包含建议值与理由。"""
+        response = _make_project_response()
+        result = _analyzer(_FakeResponse(parsed_output=response)).analyze(
+            _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
+        )
+
+        assert result.recommendation in (
+            Recommendation.NEW_PROJECT_REFERENCE,
+            Recommendation.CONTENT_SUMMARY,
+        )
+        assert isinstance(result.recommendation_reason, str)
+
+
+class TestInvalidFrameReference:
+    def test_invalid_frame_id_removed_point_kept(self, tmp_path: Path) -> None:
+        """Spec 场景：模型引用了 F99，但本次只有 F01，F99 应被移除，要点本身保留。"""
+        # 构造含 F99 引用的 ContentAnalysis
+        content_with_bad_ref = ContentAnalysis(
+            one_liner="摘要",
+            core_views=["观点1"],
+            key_points=[
+                KeyPoint(
+                    title="要点1",
+                    detail="要点1详情",
+                    timestamp_s=5.0,
+                    frame_ids=["F99"],  # 不存在的帧
+                )
+            ],
+            quotes=[],
+            audience=["技术人员"],
+            worth_deeper="值得",
+            extensions=[],
+        )
+        response = VideoAnalysis(
+            video_type=VideoType.CONTENT,
+            confidence=0.8,
+            type_reason="内容型",
+            recommendation=Recommendation.CONTENT_SUMMARY,
+            recommendation_reason="理由",
+            summary="摘要",
+            project=None,
+            content=content_with_bad_ref,
+        )
+
+        # 只提供 F01，不提供 F99
+        frames = _make_frames(1, tmp_path)
+        analyzer = _analyzer(_FakeResponse(parsed_output=response))
+        result = analyzer.analyze(_make_meta(), _make_transcript(), frames, tmp_path)
+
+        assert result.content is not None
+        kp = result.content.key_points[0]
+        assert kp.title == "要点1", "要点本身应保留"
+        assert "F99" not in kp.frame_ids, "F99 应被移除"
+
+    def test_valid_frame_id_kept(self, tmp_path: Path) -> None:
+        """有效的帧 ID 不应被移除。"""
+        project_with_valid_ref = _project_analysis()  # 引用了 F01
+
+        response = VideoAnalysis(
+            video_type=VideoType.PROJECT,
+            confidence=0.9,
+            type_reason="项目型",
+            recommendation=Recommendation.NEW_PROJECT_REFERENCE,
+            recommendation_reason="理由",
+            summary="摘要",
+            project=project_with_valid_ref,
+            content=None,
+        )
+
+        frames = _make_frames(1, tmp_path)  # 包含 F01
+        analyzer = _analyzer(_FakeResponse(parsed_output=response))
+        result = analyzer.analyze(_make_meta(), _make_transcript(), frames, tmp_path)
+
+        assert result.project is not None
+        assert "F01" in result.project.features[0].frame_ids
+
+
+class TestConfidenceClipping:
+    @pytest.mark.parametrize(
+        "raw_confidence,expected",
+        [
+            (1.5, 1.0),  # 超出上界
+            (-0.2, 0.0),  # 超出下界
+            (0.7, 0.7),  # 正常范围
+        ],
+    )
+    def test_confidence_clipped_to_01(
+        self, raw_confidence: float, expected: float, tmp_path: Path
+    ) -> None:
+        """置信度应截断到 [0, 1]。"""
+        response = VideoAnalysis(
+            video_type=VideoType.PROJECT,
+            confidence=raw_confidence,
+            type_reason="理由",
+            recommendation=Recommendation.NEW_PROJECT_REFERENCE,
+            recommendation_reason="理由",
+            summary="摘要",
+            project=_project_analysis(),
+            content=None,
+        )
+        result = _analyzer(_FakeResponse(parsed_output=response)).analyze(
+            _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path
+        )
+        assert result.confidence == pytest.approx(expected)
+
+
+class TestMissingBranchFill:
+    def test_project_type_null_project_gets_empty_struct(self, tmp_path: Path) -> None:
+        """video_type=project 但 project 为 null 时，应补齐空结构，不报错。"""
+        response = VideoAnalysis(
+            video_type=VideoType.PROJECT,
+            confidence=0.8,
+            type_reason="理由",
+            recommendation=Recommendation.NEW_PROJECT_REFERENCE,
+            recommendation_reason="理由",
+            summary="摘要",
+            project=None,  # 应被补齐
+            content=None,
+        )
+        analyzer = _analyzer(_FakeResponse(parsed_output=response))
+        result = analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+        assert result.project is not None
+
+    def test_content_type_null_content_gets_empty_struct(self, tmp_path: Path) -> None:
+        """video_type=content 但 content 为 null 时，应补齐空结构，不报错。"""
+        response = VideoAnalysis(
+            video_type=VideoType.CONTENT,
+            confidence=0.8,
+            type_reason="理由",
+            recommendation=Recommendation.CONTENT_SUMMARY,
+            recommendation_reason="理由",
+            summary="摘要",
+            project=None,
+            content=None,  # 应被补齐
+        )
+        analyzer = _analyzer(_FakeResponse(parsed_output=response))
+        result = analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+        assert result.content is not None
+
+
+# ── 错误处理场景 ──────────────────────────────────────────────────────────────
+
+
+class TestCredentialsNotConfigured:
+    def test_type_error_becomes_llm_not_configured(self, tmp_path: Path) -> None:
+        """Spec 场景：未配置凭据 → LLM_NOT_CONFIGURED，说明提及配置方法。"""
+
+        def factory() -> Any:
+            raise TypeError("Could not resolve authentication method")
+
+        analyzer = ClaudeAnalyzer(settings=_make_settings(), client_factory=factory)
+        with pytest.raises(VidLensError) as exc_info:
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+        assert exc_info.value.code == ErrorCode.LLM_NOT_CONFIGURED
+        # 说明中包含凭据配置提示
+        message = exc_info.value.message
+        assert "ant auth login" in message or "ANTHROPIC_API_KEY" in message
+
+    def test_credentials_error_becomes_llm_not_configured(self, tmp_path: Path) -> None:
+        """CredentialsError 应映射为 LLM_NOT_CONFIGURED。"""
+
+        def factory() -> Any:
+            raise anthropic.CredentialsError("No credentials found")
+
+        analyzer = ClaudeAnalyzer(settings=_make_settings(), client_factory=factory)
+        with pytest.raises(VidLensError) as exc_info:
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+        assert exc_info.value.code == ErrorCode.LLM_NOT_CONFIGURED
+
+    def test_authentication_error_becomes_llm_not_configured(self, tmp_path: Path) -> None:
+        """AuthenticationError → LLM_NOT_CONFIGURED。"""
+        req = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+        body = '{"error": {"type": "authentication_error", "message": "Invalid key"}}'
+        resp = httpx2.Response(401, request=req, text=body)
+        err = anthropic.AuthenticationError(message="Invalid key", response=resp, body=None)
+
+        analyzer = _analyzer(err)
+        with pytest.raises(VidLensError) as exc_info:
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+        assert exc_info.value.code == ErrorCode.LLM_NOT_CONFIGURED
+
+    def test_permission_denied_becomes_llm_not_configured(self, tmp_path: Path) -> None:
+        """PermissionDeniedError → LLM_NOT_CONFIGURED。"""
+        req = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+        body = '{"error": {"type": "permission_error", "message": "No permission"}}'
+        resp = httpx2.Response(403, request=req, text=body)
+        err = anthropic.PermissionDeniedError(message="No permission", response=resp, body=None)
+
+        analyzer = _analyzer(err)
+        with pytest.raises(VidLensError) as exc_info:
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+        assert exc_info.value.code == ErrorCode.LLM_NOT_CONFIGURED
+
+
+class TestModelRefusal:
+    def test_refusal_stop_reason_raises_analysis_refused(self, tmp_path: Path) -> None:
+        """Spec 场景：模型拒答 → ANALYSIS_REFUSED。"""
+        analyzer = _analyzer(_FakeResponse(stop_reason="refusal", parsed_output=None))
+        with pytest.raises(VidLensError) as exc_info:
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+        assert exc_info.value.code == ErrorCode.ANALYSIS_REFUSED
+
+
+class TestMaxTokensTruncation:
+    def test_max_tokens_raises_analysis_incomplete(self, tmp_path: Path) -> None:
+        """Spec 场景：max_tokens → ANALYSIS_INCOMPLETE，说明可重试。"""
+        analyzer = _analyzer(_FakeResponse(stop_reason="max_tokens", parsed_output=None))
+        with pytest.raises(VidLensError) as exc_info:
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+        assert exc_info.value.code == ErrorCode.ANALYSIS_INCOMPLETE
+        assert "重试" in exc_info.value.message
+
+    def test_null_parsed_output_raises_analysis_incomplete(self, tmp_path: Path) -> None:
+        """parsed_output 为 None（结构不符）→ ANALYSIS_INCOMPLETE。"""
+        analyzer = _analyzer(_FakeResponse(stop_reason="end_turn", parsed_output=None))
+        with pytest.raises(VidLensError) as exc_info:
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+        assert exc_info.value.code == ErrorCode.ANALYSIS_INCOMPLETE
+
+
+class TestAPIStatusError:
+    def test_api_status_error_includes_status_code_and_request_id(self, tmp_path: Path) -> None:
+        """Spec 场景：APIStatusError → LLM_ERROR，附状态码与 request_id。"""
+        req = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+        resp = httpx2.Response(
+            500,
+            request=req,
+            headers={"request-id": "req_xyz"},
+            text='{"error": {"type": "server_error", "message": "Internal server error"}}',
+        )
+        err = anthropic.APIStatusError(message="Server error", response=resp, body=None)
+
+        analyzer = _analyzer(err)
+        with pytest.raises(VidLensError) as exc_info:
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+        assert exc_info.value.code == ErrorCode.LLM_ERROR
+        assert "500" in exc_info.value.message
+        assert "req_xyz" in exc_info.value.message
+
+    def test_other_api_status_error_is_llm_error(self, tmp_path: Path) -> None:
+        """其他 APIStatusError 状态码也应映射为 LLM_ERROR。"""
+        req = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+        resp = httpx2.Response(
+            429,
+            request=req,
+            text='{"error": {"type": "rate_limit_error", "message": "Rate limited"}}',
+        )
+        err = anthropic.RateLimitError(message="Rate limited", response=resp, body=None)
+
+        analyzer = _analyzer(err)
+        with pytest.raises(VidLensError) as exc_info:
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+        assert exc_info.value.code == ErrorCode.LLM_ERROR
+
+
+class TestAPIConnectionError:
+    def test_connection_error_is_llm_error(self, tmp_path: Path) -> None:
+        """Spec 场景：APIConnectionError → LLM_ERROR（网络问题）。"""
+        req = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+        err = anthropic.APIConnectionError(request=req, message="Connection refused")
+
+        analyzer = _analyzer(err)
+        with pytest.raises(VidLensError) as exc_info:
+            analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+
+        assert exc_info.value.code == ErrorCode.LLM_ERROR
+        assert "网络" in exc_info.value.message
