@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -21,6 +22,8 @@ from vidlens.models import (
 )
 from vidlens.sources.base import get_handler
 
+logger = logging.getLogger(__name__)
+
 # yt-dlp 类型忽略（ignore_missing_imports 已在 mypy 配置）
 try:
     import yt_dlp
@@ -35,8 +38,23 @@ except ImportError:  # pragma: no cover
 # 字幕语言偏好顺序（和下载选项一致）
 _SUBTITLE_LANGS = ["zh-Hans", "zh-Hant", "zh", "zh-CN", "en", "en-US", "en-GB"]
 
+# 视频文件扩展名（glob 兜底时只接受这些）
+_VIDEO_EXTS = frozenset({".mp4", ".mkv", ".webm", ".mov"})
+
+# 分片文件模式（如 video.f140.mp4）
+_FRAG_RE = re.compile(r"\.[fF]\d+\.")
+
 # 错误关键词映射表：(关键词列表, ErrorCode, 说明模板)
+# 注意：人机校验条目必须在通用 sign in 之前，否则会被误判
 _ERROR_MAP: list[tuple[list[str], ErrorCode, str]] = [
+    # Issue 2: YouTube 人机校验（比通用 sign in 更具体，排在前面）
+    (
+        ["not a bot", "confirm you're not a bot", "confirm that you're not a bot"],
+        ErrorCode.LOGIN_REQUIRED,
+        "YouTube 触发了人机验证（反爬限制），请稍后重试；"
+        "若持续出现，可设置环境变量 VIDLENS_COOKIES_FROM_BROWSER=chrome 使用浏览器登录状态。",
+    ),
+    # 通用登录
     (
         ["sign in", "login", "log in", "signin"],
         ErrorCode.LOGIN_REQUIRED,
@@ -59,7 +77,6 @@ _ERROR_MAP: list[tuple[list[str], ErrorCode, str]] = [
 
 def _map_ydl_error(exc: Exception) -> VidLensError:
     """把 yt-dlp 异常映射为 VidLensError。"""
-    # 解包 DownloadError 中可能包含的原始异常
     msg = str(exc).lower()
     for keywords, code, description in _ERROR_MAP:
         if any(kw in msg for kw in keywords):
@@ -68,6 +85,11 @@ def _map_ydl_error(exc: Exception) -> VidLensError:
     raw = str(exc)
     summary = raw[:300] if len(raw) > 300 else raw
     return VidLensError(ErrorCode.DOWNLOAD_FAILED, f"下载失败：{summary}")
+
+
+def _is_subtitle_error(exc: Exception) -> bool:
+    """判断异常是否由字幕下载失败引起。"""
+    return "subtitle" in str(exc).lower()
 
 
 def _default_ydl_factory(opts: dict[str, Any]) -> Any:
@@ -154,47 +176,6 @@ class YtDlpSource:
     ) -> DownloadedMedia:
         """下载视频与字幕到 dest_dir。"""
         dest_dir.mkdir(parents=True, exist_ok=True)
-
-        # 进度追踪：视频和音频流分开下载时保证单调不减
-        # yt-dlp 对合并格式会触发多次 hook，用 _frag_state 追踪
-        _cancel_flag: list[bool] = [False]
-        _last_fraction: list[float] = [0.0]
-        # 两个流（视频+音频）的进度
-        _stream_progress: list[float] = [0.0, 0.0]
-        _stream_index: list[int] = [0]
-
-        def _progress_hook(d: dict[str, Any]) -> None:
-            if cancel.cancelled:
-                _cancel_flag[0] = True
-                raise _CancelSignal()
-
-            status = d.get("status")
-            if status == "downloading":
-                downloaded = d.get("downloaded_bytes") or 0
-                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-                if total > 0:
-                    frac = downloaded / total
-                    # 更新当前流进度
-                    idx = _stream_index[0]
-                    _stream_progress[idx] = frac
-                    # 整体进度：两个流各占 50%
-                    overall = (_stream_progress[0] + _stream_progress[1]) / 2
-                    # 保证单调不减
-                    if overall > _last_fraction[0]:
-                        _last_fraction[0] = overall
-                    progress(_last_fraction[0], "正在下载…")
-            elif status == "finished":
-                # 当前流完成，切到下一个流
-                idx = _stream_index[0]
-                _stream_progress[idx] = 1.0
-                if idx == 0:
-                    _stream_index[0] = 1
-                    _stream_progress[1] = 0.0
-                overall = (_stream_progress[0] + _stream_progress[1]) / 2
-                if overall > _last_fraction[0]:
-                    _last_fraction[0] = overall
-                progress(_last_fraction[0], "正在下载…")
-
         opts = self._base_opts(meta.platform, download=True)
         opts.update(
             {
@@ -206,21 +187,89 @@ class YtDlpSource:
                 "subtitleslangs": list(_SUBTITLE_LANGS),
                 "subtitlesformat": "vtt",
                 "noplaylist": True,
-                "progress_hooks": [_progress_hook],
             }
         )
+        try:
+            info = self._run_download(meta.url, dest_dir, opts, progress, cancel)
+        except _SubtitleDownloadError as sub_err:
+            # Issue 4: 字幕下载失败 → 降级重试，不下载字幕
+            logger.warning("字幕下载失败（%s），降级为无字幕重试", sub_err.original)
+            _cleanup_partial(dest_dir)
+            opts_no_sub = dict(opts)
+            opts_no_sub["writesubtitles"] = False
+            info = self._run_download(meta.url, dest_dir, opts_no_sub, progress, cancel)
+            return self._collect_result(dest_dir, info, with_subtitles=False)
+
+        return self._collect_result(dest_dir, info, with_subtitles=True)
+
+    def _run_download(
+        self,
+        url: str,
+        dest_dir: Path,
+        opts: dict[str, Any],
+        progress: ProgressCallback,
+        cancel: CancelToken,
+    ) -> dict[str, Any] | None:
+        """执行一次 yt-dlp 下载，返回 info dict（含 requested_downloads）。
+
+        取消时抛 JobCancelled；字幕失败时抛 _SubtitleDownloadError；其他失败抛 VidLensError。
+        """
+        _cancel_flag: list[bool] = [False]
+        _last_fraction: list[float] = [0.0]
+        # 两个流（视频+音频）各占 50% 进度
+        _stream_progress: list[float] = [0.0, 0.0]
+        _stream_index: list[int] = [0]
+
+        def _progress_hook(d: dict[str, Any]) -> None:
+            if cancel.cancelled:
+                _cancel_flag[0] = True
+                raise _CancelSignal()
+
+            # Issue 7: 字幕下载 hook 不计入视频进度
+            filename = d.get("filename", "")
+            if filename.endswith(".vtt"):
+                return
+
+            status = d.get("status")
+            if status == "downloading":
+                downloaded = d.get("downloaded_bytes") or 0
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                if total > 0:
+                    frac = downloaded / total
+                    idx = _stream_index[0]
+                    _stream_progress[idx] = frac
+                    overall = (_stream_progress[0] + _stream_progress[1]) / 2
+                    if overall > _last_fraction[0]:
+                        _last_fraction[0] = overall
+                    progress(_last_fraction[0], "正在下载…")
+            elif status == "finished":
+                idx = _stream_index[0]
+                _stream_progress[idx] = 1.0
+                if idx == 0:
+                    _stream_index[0] = 1
+                    _stream_progress[1] = 0.0
+                overall = (_stream_progress[0] + _stream_progress[1]) / 2
+                if overall > _last_fraction[0]:
+                    _last_fraction[0] = overall
+                progress(_last_fraction[0], "正在下载…")
+
+        opts = dict(opts)
+        opts["progress_hooks"] = [_progress_hook]
 
         try:
             with self._ydl_factory(opts) as ydl:
-                ydl.download([meta.url])
+                # Issue 5: 用 extract_info(download=True) 以获取 requested_downloads 中的 filepath
+                info = ydl.extract_info(url, download=True)
         except _CancelSignal:
             _cleanup_partial(dest_dir)
             raise JobCancelled() from None
         except (_DownloadError, _ExtractorError) as exc:
-            # 检查是否是取消信号被包装
             if _cancel_flag[0]:
                 _cleanup_partial(dest_dir)
                 raise JobCancelled() from None
+            # Issue 4: 字幕失败单独处理
+            if _is_subtitle_error(exc):
+                raise _SubtitleDownloadError(exc) from exc
             raise _map_ydl_error(exc) from exc
         except JobCancelled:
             _cleanup_partial(dest_dir)
@@ -231,35 +280,56 @@ class YtDlpSource:
                 raise JobCancelled() from None
             raise _map_ydl_error(exc) from exc
 
-        # 再次检查取消（hook 可能未被调用的情况）
         if _cancel_flag[0] or cancel.cancelled:
             _cleanup_partial(dest_dir)
             raise JobCancelled() from None
 
-        # 找到视频文件
-        video_path = dest_dir / "video.mp4"
-        if not video_path.exists():
-            # 尝试其他扩展名
-            candidates = list(dest_dir.glob("video.*"))
-            candidates = [p for p in candidates if p.suffix not in (".part", ".ytdl")]
+        result: dict[str, Any] | None = info  # yt-dlp returns Any
+        return result
+
+    def _collect_result(
+        self,
+        dest_dir: Path,
+        info: dict[str, Any] | None,
+        *,
+        with_subtitles: bool,
+    ) -> DownloadedMedia:
+        """从 dest_dir 收集下载结果，返回 DownloadedMedia。"""
+        # Issue 5: 优先从 requested_downloads[0]['filepath'] 获取视频路径
+        video_path: Path | None = None
+        if info:
+            downloads = info.get("requested_downloads") or []
+            if downloads:
+                fp = downloads[0].get("filepath")
+                if fp:
+                    candidate = Path(fp)
+                    if candidate.exists() and candidate.suffix in _VIDEO_EXTS:
+                        video_path = candidate
+
+        if video_path is None:
+            # 兜底：glob 只接受视频扩展名，排除 .vtt 和分片
+            candidates = [
+                p
+                for p in dest_dir.glob("video.*")
+                if p.suffix in _VIDEO_EXTS and not _FRAG_RE.search(p.name)
+            ]
             if not candidates:
                 raise VidLensError(ErrorCode.DOWNLOAD_FAILED, "下载完成但未找到视频文件。")
-            video_path = candidates[0]
+            video_path = sorted(candidates)[0]
 
-        # 按语言偏好顺序收集字幕文件
+        # 收集字幕
         subtitle_paths: list[Path] = []
-        seen: set[Path] = set()
-        for lang in _SUBTITLE_LANGS:
-            # yt-dlp 写出的字幕格式：video.<lang>.vtt
-            p = dest_dir / f"video.{lang}.vtt"
-            if p.exists() and p not in seen:
-                subtitle_paths.append(p)
-                seen.add(p)
-        # 再加入其他可能的 vtt 文件
-        for p in sorted(dest_dir.glob("video.*.vtt")):
-            if p not in seen:
-                subtitle_paths.append(p)
-                seen.add(p)
+        if with_subtitles:
+            seen: set[Path] = set()
+            for lang in _SUBTITLE_LANGS:
+                p = dest_dir / f"video.{lang}.vtt"
+                if p.exists() and p not in seen:
+                    subtitle_paths.append(p)
+                    seen.add(p)
+            for p in sorted(dest_dir.glob("video.*.vtt")):
+                if p not in seen:
+                    subtitle_paths.append(p)
+                    seen.add(p)
 
         return DownloadedMedia(
             video_path=video_path.resolve(),
@@ -271,9 +341,17 @@ class YtDlpSource:
     # ------------------------------------------------------------------
 
     def _base_opts(self, platform: Platform, *, download: bool) -> dict[str, Any]:
-        """构造基础 yt-dlp 选项。"""
+        """构造基础 yt-dlp 选项。
+
+        Issue 3: 找不到平台处理器时抛 UNSUPPORTED_URL，绝不退回 ['default']。
+        """
         handler = get_handler(platform)
-        extractor_names = handler.extractor_names if handler else ["default"]
+        if handler is None:
+            raise VidLensError(
+                ErrorCode.UNSUPPORTED_URL,
+                f"平台 {platform} 未注册处理器，无法下载，请通过受支持链接提交任务。",
+            )
+        extractor_names = handler.extractor_names
 
         opts: dict[str, Any] = {
             "quiet": True,
@@ -286,7 +364,6 @@ class YtDlpSource:
         if not download:
             opts["skip_download"] = True
 
-        # cookies
         if self._settings.cookies_from_browser:
             opts["cookiesfrombrowser"] = (self._settings.cookies_from_browser,)
 
@@ -295,6 +372,14 @@ class YtDlpSource:
 
 class _CancelSignal(Exception):
     """进度 hook 中抛出以通知取消。"""
+
+
+class _SubtitleDownloadError(Exception):
+    """字幕下载失败时在 _run_download 内部抛出，触发无字幕重试。"""
+
+    def __init__(self, original: Exception) -> None:
+        super().__init__(str(original))
+        self.original = original
 
 
 def _cleanup_partial(dest_dir: Path) -> None:

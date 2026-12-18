@@ -193,6 +193,47 @@ class TestUnsupportedKnownPlatforms:
             parse_input("https://xhslink.com/abc123")
         assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
 
+    # Issue 1: 子域名匹配
+    def test_www_douyin_subdomain(self) -> None:
+        """Issue 1: www.douyin.com 应匹配抖音（子域名覆盖）"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://www.douyin.com/video/7301234567890")
+        assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
+        assert "抖音" in exc_info.value.message
+
+    def test_m_bilibili_subdomain(self) -> None:
+        """Issue 1: m.bilibili.com 应匹配 B 站（子域名覆盖）"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://m.bilibili.com/video/BV1xx411c7mD")
+        assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
+        assert "B 站" in exc_info.value.message
+
+    def test_weixin_qq_non_channels_not_matched(self) -> None:
+        """Issue 1: weixin.qq.com（非 channels 子域）不属于微信视频号"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://weixin.qq.com/some/path")
+        # 不是视频号，但仍是未知域名 → UNSUPPORTED_URL（不是 PLATFORM_NOT_SUPPORTED_YET）
+        assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
+
+    def test_channels_weixin_subdomain_matched(self) -> None:
+        """Issue 1: sub.channels.weixin.qq.com 应匹配微信视频号"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://channels.weixin.qq.com/video/example")
+        assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
+        assert "微信视频号" in exc_info.value.message
+
+    def test_evil_douyin_not_matched(self) -> None:
+        """Issue 1: evil-douyin.com 不属于抖音（后缀匹配精确到 .douyin.com）"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://evil-douyin.com/video/123")
+        assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
+
+    def test_douyin_com_in_subdomain_attack(self) -> None:
+        """Issue 1: douyin.com.evil.com 不属于抖音"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://douyin.com.evil.com/video/123")
+        assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
+
 
 # ---------------------------------------------------------------------------
 # Scenario: 不支持的网站（白名单外）
@@ -222,6 +263,18 @@ class TestUnsupportedWebsite:
         """youtube.com.evil.com 不属于 YouTube"""
         with pytest.raises(VidLensError) as exc_info:
             parse_input("https://youtube.com.evil.com/watch?v=abc123XYZ00")
+        assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
+
+    def test_evil_x_domain(self) -> None:
+        """Issue 1: evil-x.com 不属于 X"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://evil-x.com/user/status/123")
+        assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
+
+    def test_x_com_evil_subdomain_attack(self) -> None:
+        """Issue 1: x.com.evil.com 不属于 X（受支持平台仍精确匹配）"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://x.com.evil.com/user/status/123")
         assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
 
     def test_no_network_request_for_unsupported(self) -> None:

@@ -22,10 +22,16 @@ class _XHandler:
                 "mobile.twitter.com",
             }
         )
+        # IE_NAME 小写格式（与 yt-dlp allowed_extractors 匹配规则一致）
+        # twitter: 主提取器，处理 x.com/user/status/id
+        # twitter:card: 嵌入式 card 链接
+        # twitter:broadcast: 直播
+        # twitter:shortener: t.co 短链
         self.extractor_names: list[str] = [
             "twitter",
-            "TwitterBroadcast",
-            "TwitterShortenerIE",
+            "twitter:card",
+            "twitter:broadcast",
+            "twitter:shortener",
         ]
 
     def normalize(self, url: str) -> str | None:
