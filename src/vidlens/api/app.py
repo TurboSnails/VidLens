@@ -2,26 +2,32 @@
 
 import os
 import shutil
+import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import ClientDisconnect
 
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, VidLensError
 from vidlens.jobs.manager import JobManager
 from vidlens.models import JobStatus
+from vidlens.sources.local import UPLOAD_EXTENSIONS, probe_video, sanitize_display_name
 from vidlens.stages import ReportExporter
 
 _STATIC_DIR = Path(__file__).parent.parent / "web" / "static"
+
+_MB = 1024 * 1024
 
 # 错误码 → HTTP 状态码
 _CODE_STATUS: dict[str, int] = {
@@ -30,6 +36,10 @@ _CODE_STATUS: dict[str, int] = {
     ErrorCode.PLATFORM_NOT_SUPPORTED_YET: 400,
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.INVALID_STATE: 409,
+    ErrorCode.UNSUPPORTED_FILE: 400,
+    ErrorCode.FILE_TOO_LARGE: 413,
+    ErrorCode.INSUFFICIENT_STORAGE: 507,
+    ErrorCode.VIDEO_TOO_LONG: 400,
 }
 
 # HTTP 状态码 → (错误码, 中文说明)，用于全局 HTTPException 处理器
@@ -64,6 +74,8 @@ def _health_check(settings: Settings, home_dir: Path | None = None) -> dict[str,
         "llm_configured": llm_configured,
         "model": settings.model,
         "whisper_model": settings.whisper_model,
+        "max_upload_mb": settings.max_upload_mb,
+        "upload_extensions": sorted(UPLOAD_EXTENSIONS),
     }
 
 
@@ -209,6 +221,141 @@ def create_app(
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="vidlens-{job_id}.zip"'},
         )
+
+    # ── 本地上传 ────────────────────────────────────────────────────────
+    @app.post("/api/uploads", status_code=201)
+    async def upload_video(request: Request) -> JSONResponse:
+        """接收原始字节流上传的视频文件，校验后创建任务。
+
+        请求头：
+          X-Filename: UTF-8 百分号编码的原始文件名
+          Content-Length: 文件字节数（可选但浏览器上传时会携带）
+
+        响应：201 + Job JSON；校验失败返回对应错误码。
+        """
+        from vidlens.models import format_timestamp
+
+        # ── 文件名校验 ──────────────────────────────────────────────
+        raw_filename = request.headers.get("x-filename", "").strip()
+        if not raw_filename:
+            return _error_response(ErrorCode.INVALID_INPUT, "缺少 X-Filename 请求头，请提供文件名")
+
+        display_name = sanitize_display_name(unquote(raw_filename, encoding="utf-8"))
+
+        # ── 扩展名白名单 ────────────────────────────────────────────
+        ext_no_dot = Path(display_name).suffix.lower().lstrip(".")
+        if ext_no_dot not in UPLOAD_EXTENSIONS:
+            supported = "、".join(sorted(UPLOAD_EXTENSIONS))
+            return _error_response(
+                ErrorCode.UNSUPPORTED_FILE,
+                f"不支持的文件格式 .{ext_no_dot}，支持的格式：{supported}",
+            )
+
+        max_bytes = settings.max_upload_mb * _MB
+
+        # ── Content-Length 预检 ─────────────────────────────────────
+        content_length_str = request.headers.get("content-length", "").strip()
+        declared_size: int | None = None
+        if content_length_str:
+            try:
+                declared_size = int(content_length_str)
+            except ValueError:
+                declared_size = None
+            else:
+                if declared_size > max_bytes:
+                    return _error_response(
+                        ErrorCode.FILE_TOO_LARGE,
+                        f"文件大小（{declared_size // _MB} MB）超过上限"
+                        f"（{settings.max_upload_mb} MB），拒绝接收",
+                    )
+
+        # ── 磁盘空间预检 ────────────────────────────────────────────
+        def _check_disk() -> bool:
+            settings.uploads_dir.mkdir(parents=True, exist_ok=True)
+            check_size = declared_size if declared_size is not None else max_bytes
+            free = shutil.disk_usage(settings.uploads_dir).free
+            return free >= check_size + 64 * _MB
+
+        has_space = await run_in_threadpool(_check_disk)
+        if not has_space:
+            return _error_response(
+                ErrorCode.INSUFFICIENT_STORAGE,
+                "磁盘剩余空间不足，无法接收上传文件",
+            )
+
+        # ── 流式写入暂存文件 ────────────────────────────────────────
+        part_path = settings.uploads_dir / f"{uuid.uuid4()}.part"
+        received = 0
+        aborted = False
+
+        def _open_part() -> None:
+            part_path.parent.mkdir(parents=True, exist_ok=True)
+
+        await run_in_threadpool(_open_part)
+
+        try:
+            with part_path.open("wb") as fout:
+                try:
+                    async for chunk in request.stream():
+                        received += len(chunk)
+                        if received > max_bytes:
+                            aborted = True
+                            break
+                        # write是阻塞操作，每块写入很快（写 OS 缓冲）
+                        fout.write(chunk)
+                except ClientDisconnect:
+                    aborted = True
+        except Exception:
+            part_path.unlink(missing_ok=True)
+            raise
+
+        if aborted:
+            part_path.unlink(missing_ok=True)
+            if received > max_bytes:
+                return _error_response(
+                    ErrorCode.FILE_TOO_LARGE,
+                    f"文件实际大小超过上限（{settings.max_upload_mb} MB），已中止接收",
+                )
+            # ClientDisconnect
+            return _error_response(ErrorCode.INVALID_INPUT, "客户端断开连接，上传中止")
+
+        if received == 0:
+            part_path.unlink(missing_ok=True)
+            return _error_response(ErrorCode.INVALID_INPUT, "文件内容为空，请选择有效视频文件")
+
+        # ── ffprobe 校验（线程池）──────────────────────────────────
+        try:
+            probe_result = await run_in_threadpool(probe_video, part_path)
+            has_video, duration = probe_result
+
+            if not has_video:
+                await run_in_threadpool(part_path.unlink, True)
+                return _error_response(
+                    ErrorCode.UNSUPPORTED_FILE,
+                    "无法识别为视频，请确认文件格式正确后重新上传",
+                )
+
+            if duration is not None and duration > settings.max_duration_s:
+                await run_in_threadpool(part_path.unlink, True)
+                actual = format_timestamp(duration)
+                limit = format_timestamp(settings.max_duration_s)
+                return _error_response(
+                    ErrorCode.VIDEO_TOO_LONG,
+                    f"视频时长（{actual}）超过上限（{limit}），无法处理",
+                )
+
+            # ── 创建任务（线程池中执行文件移动）──────────────────
+            job = await run_in_threadpool(
+                _manager.submit_upload, display_name, part_path, probe_result
+            )
+            return JSONResponse(job.model_dump(mode="json"), status_code=201)
+
+        except VidLensError as exc:
+            await run_in_threadpool(part_path.unlink, True)
+            return _error_response(exc.code, exc.message)
+        except Exception:
+            await run_in_threadpool(part_path.unlink, True)
+            raise
 
     @app.get("/api/jobs/{job_id}/files/{file_path:path}")
     async def get_file(job_id: str, file_path: str) -> Response:
