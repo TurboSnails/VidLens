@@ -50,7 +50,13 @@ def make_client(
     analyzer: FakeAnalyzer | None = None,
     link_parser: FakeLinkParser | None = None,
     home_dir: Path | None = None,
+    extra_allowed_hosts: list[str] | None = None,
 ) -> TestClient:
+    # 测试时 TestClient 默认 Host 为 "testserver"，需加入允许列表
+    if extra_allowed_hosts is None:
+        extra_allowed_hosts = ["testserver"]
+    elif "testserver" not in extra_allowed_hosts:
+        extra_allowed_hosts = [*extra_allowed_hosts, "testserver"]
     pipeline = Pipeline(
         settings=settings,
         source=FakeVideoSource(),
@@ -65,7 +71,13 @@ def make_client(
         pipeline=pipeline,
         link_parser=link_parser or FakeLinkParser(),
     )
-    app = create_app(settings, manager=manager, exporter=FakeExporter(), _home_dir=home_dir)  # type: ignore[arg-type]
+    app = create_app(  # type: ignore[arg-type]
+        settings,
+        manager=manager,
+        exporter=FakeExporter(),
+        _home_dir=home_dir,
+        _extra_allowed_hosts=extra_allowed_hosts,
+    )
     return TestClient(app)
 
 
@@ -238,20 +250,19 @@ def test_file_path_traversal_returns_404(client: TestClient) -> None:
 
 
 def test_file_exists_returns_200(settings: Settings, store: JobStore) -> None:
-    """任务目录内的合法文件可以访问"""
+    """report/ 子目录内的合法文件可以访问"""
     with make_client(settings, store) as client:
         resp = client.post("/api/jobs", json={"input": YT_URL})
         job_id = resp.json()["id"]
-        # 等待 job.json 存在
+        # 等待任务完成（FakeReportRenderer 会创建 report/report.md）
         import time
 
-        for _ in range(20):
-            if (settings.jobs_dir / job_id / "job.json").exists():
+        for _ in range(50):
+            if client.get(f"/api/jobs/{job_id}").json()["status"] == "done":
                 break
-            time.sleep(0.05)
+            time.sleep(0.1)
 
-        # job.json 是合法文件
-        file_resp = client.get(f"/api/jobs/{job_id}/files/job.json")
+        file_resp = client.get(f"/api/jobs/{job_id}/files/report/report.md")
         assert file_resp.status_code == 200
 
 
@@ -290,3 +301,54 @@ def test_index_page_returns_html(client: TestClient) -> None:
     resp = client.get("/")
     assert resp.status_code == 200
     assert "text/html" in resp.headers.get("content-type", "")
+
+
+# ── 404 统一错误格式（issue 1）────────────────────────────────────────────
+def test_404_not_found_returns_unified_format(settings: Settings, store: JobStore) -> None:
+    """未知路由 404 应返回统一错误格式"""
+    with make_client(settings, store) as client:
+        resp = client.get("/api/nonexistent-route")
+    assert resp.status_code == 404
+    data = resp.json()
+    assert "error" in data
+    assert data["error"]["code"] == ErrorCode.NOT_FOUND
+
+
+# ── %2F 编码路径穿越（issue 7）────────────────────────────────────────────
+def test_file_path_traversal_encoded_returns_unified_404(client: TestClient) -> None:
+    """%2F 编码路径穿越 → 404 统一错误格式"""
+    created = client.post("/api/jobs", json={"input": YT_URL}).json()
+    job_id = created["id"]
+    resp = client.get(f"/api/jobs/{job_id}/files/..%2F..%2Fetc%2Fpasswd")
+    assert resp.status_code == 404
+    data = resp.json()
+    assert "error" in data
+
+
+# ── 文件端点只允许 frames/ 和 report/ 子目录（issue 9）───────────────────
+def test_file_disallows_job_json_access(client: TestClient) -> None:
+    """job.json 不在 frames/ 或 report/ 子目录内，应返回 404"""
+    created = client.post("/api/jobs", json={"input": YT_URL}).json()
+    job_id = created["id"]
+    resp = client.get(f"/api/jobs/{job_id}/files/job.json")
+    assert resp.status_code == 404
+
+
+# ── 信任主机中间件（issue 12）────────────────────────────────────────────
+def test_trusted_host_rejects_unknown(settings: Settings, store: JobStore) -> None:
+    """未知 Host 头应被拒绝（400）"""
+    with make_client(settings, store, extra_allowed_hosts=["testserver"]) as client:
+        resp = client.get("/api/health", headers={"host": "evil.com"})
+    assert resp.status_code == 400
+
+
+# ── Origin 检查（issue 12）───────────────────────────────────────────────
+def test_origin_check_rejects_evil(settings: Settings, store: JobStore) -> None:
+    """POST 请求携带非白名单 Origin 应返回 403"""
+    with make_client(settings, store, extra_allowed_hosts=["testserver"]) as client:
+        resp = client.post(
+            "/api/jobs",
+            json={"input": YT_URL},
+            headers={"origin": "http://evil.com"},
+        )
+    assert resp.status_code == 403

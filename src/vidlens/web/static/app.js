@@ -13,7 +13,8 @@ const ERROR_MESSAGES = {
 };
 
 function friendlyError(code, message) {
-  return ERROR_MESSAGES[code] || message;
+  // issue 2: 后端消息优先，仅在无消息时回退到本地表格
+  return message || ERROR_MESSAGES[code] || "未知错误";
 }
 
 // ── 阶段中文名 ────────────────────────────────────────────────────────
@@ -46,13 +47,23 @@ const PLATFORM_NAMES = {
 };
 
 // ── API 请求工具 ──────────────────────────────────────────────────────
+// issue 6: 捕获网络异常和非 JSON 响应，始终返回结构化结果
 async function apiFetch(path, options = {}) {
-  const resp = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  const data = await resp.json();
-  return { ok: resp.ok, status: resp.status, data };
+  try {
+    const resp = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      ...options,
+    });
+    let data;
+    try {
+      data = await resp.json();
+    } catch {
+      data = { error: { code: "INTERNAL", message: "服务器响应异常" } };
+    }
+    return { ok: resp.ok, status: resp.status, data };
+  } catch {
+    return { ok: false, status: 0, data: { error: { code: "INTERNAL", message: "网络连接失败" } } };
+  }
 }
 
 // ── 健康检查 ──────────────────────────────────────────────────────────
@@ -85,7 +96,8 @@ async function checkHealth() {
 
 // ── 任务列表 ──────────────────────────────────────────────────────────
 let currentDetailId = null;
-let pollTimer = null;
+// issue 10: 每个任务 ID 独立的轮询计时器
+const pollTimers = {};
 
 async function loadJobList() {
   const { ok, data } = await apiFetch("/api/jobs");
@@ -168,24 +180,45 @@ async function openDetail(jobId) {
 function closeDetail() {
   document.getElementById("job-detail").classList.add("hidden");
   currentDetailId = null;
-  if (pollTimer) {
-    clearTimeout(pollTimer);
-    pollTimer = null;
+  // issue 10: 清理所有轮询计时器
+  for (const id of Object.keys(pollTimers)) {
+    clearTimeout(pollTimers[id]);
+    delete pollTimers[id];
   }
 }
 
+// issue 6: 轮询出错时继续，显示连接中断提示
+// issue 10: 每个 jobId 独立计时器，await 后检查 currentDetailId
 function schedulePoll(jobId) {
-  if (pollTimer) clearTimeout(pollTimer);
-  pollTimer = setTimeout(async () => {
+  if (pollTimers[jobId]) clearTimeout(pollTimers[jobId]);
+  pollTimers[jobId] = setTimeout(async () => {
     if (currentDetailId !== jobId) return;
-    const { ok, data: job } = await apiFetch(`/api/jobs/${jobId}`);
-    if (!ok) return;
+    let job = null;
+    try {
+      const { ok, data } = await apiFetch(`/api/jobs/${jobId}`);
+      if (currentDetailId !== jobId) return; // issue 10: 切换后丢弃
+      if (!ok) {
+        // issue 6: 显示重试提示，继续轮询
+        const statusEl = document.querySelector(".detail-status");
+        if (statusEl) statusEl.textContent = "连接中断，正在重试…";
+        schedulePoll(jobId);
+        return;
+      }
+      job = data;
+    } catch {
+      if (currentDetailId !== jobId) return;
+      schedulePoll(jobId);
+      return;
+    }
 
     await refreshDetail(jobId);
+    if (currentDetailId !== jobId) return; // issue 10: 再次检查
     await loadJobList();
 
     if (job.status !== "done" && job.status !== "failed" && job.status !== "cancelled") {
       schedulePoll(jobId);
+    } else {
+      delete pollTimers[jobId];
     }
   }, 1500);
 }
