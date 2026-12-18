@@ -156,6 +156,123 @@ body {
   border: 1px solid var(--color-border);
 }
 
+/* 上传区分割线 */
+.upload-divider {
+  display: flex;
+  align-items: center;
+  margin: 16px 0 12px;
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+}
+.upload-divider::before,
+.upload-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--color-border);
+}
+.upload-divider span {
+  padding: 0 10px;
+}
+
+/* 拖放区 */
+.upload-dropzone {
+  border: 2px dashed var(--color-border);
+  border-radius: var(--radius);
+  padding: 20px 16px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+  outline: none;
+}
+.upload-dropzone:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px rgba(37,99,235,0.15);
+}
+.upload-dropzone:hover:not([aria-disabled]),
+.upload-dropzone.upload-dragover {
+  border-color: var(--color-primary);
+  background: rgba(37,99,235,0.04);
+}
+.upload-dropzone[aria-disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.upload-dropzone-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.upload-icon {
+  font-size: 1.6rem;
+  color: var(--color-text-secondary);
+}
+.upload-hint-main {
+  font-size: 0.9rem;
+  color: var(--color-text);
+}
+.upload-pick-link {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+.upload-hint-formats {
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+}
+
+/* 上传进度区 */
+.upload-progress-area {
+  margin-top: 12px;
+}
+.upload-progress-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  gap: 10px;
+}
+.upload-filename {
+  font-size: 0.875rem;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.upload-progress-wrap {
+  background: #e5e7eb;
+  border-radius: 99px;
+  height: 6px;
+  overflow: hidden;
+}
+.upload-progress-bar {
+  background: var(--color-primary);
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.2s ease;
+}
+.upload-progress-pct {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  margin-top: 4px;
+  text-align: right;
+}
+
+/* 取消上传按钮（危险风格，小号） */
+.btn-danger-outline {
+  background: transparent;
+  color: var(--color-danger);
+  border: 1px solid var(--color-danger);
+  padding: 3px 10px;
+  font-size: 0.8rem;
+  flex-shrink: 0;
+}
+.btn-danger-outline:hover {
+  background: #fef2f2;
+}
+
 /* 任务列表 */
 .jobs-section {
   background: var(--color-surface);

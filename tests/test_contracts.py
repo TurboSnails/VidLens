@@ -90,3 +90,28 @@ def test_timestamp_url_unsupported_platform() -> None:
 def test_analysis_schema_produces_json_schema() -> None:
     schema = VideoAnalysis.model_json_schema()
     assert set(schema["required"]) >= {"video_type", "confidence", "recommendation"}
+
+
+# ── add-local-upload 契约 ─────────────────────────────────────────────
+def test_local_platform_contract() -> None:
+    from vidlens.models import PLATFORM_NAMES, SUPPORTED_PLATFORMS
+
+    assert Platform("local") is Platform.LOCAL
+    assert PLATFORM_NAMES[Platform.LOCAL] == "本地文件"
+    # 链接解析白名单不包含本地文件
+    assert Platform.LOCAL not in SUPPORTED_PLATFORMS
+
+
+def test_upload_error_codes() -> None:
+    from vidlens.errors import ErrorCode
+
+    for name in ("UNSUPPORTED_FILE", "FILE_TOO_LARGE", "INSUFFICIENT_STORAGE"):
+        assert ErrorCode(name).value == name
+
+
+def test_upload_settings() -> None:
+    from vidlens.config import Settings
+
+    assert Settings().max_upload_mb == 2048
+    assert Settings.from_env({"VIDLENS_MAX_UPLOAD_MB": "10"}).max_upload_mb == 10
+    assert Settings().uploads_dir == Settings().data_dir / "uploads"

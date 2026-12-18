@@ -42,13 +42,14 @@ VidLens 是一个跨平台的视频内容分析工具。输入视频链接，自
 已实现（本机网页版）：
 
 - 支持 **YouTube、X（Twitter）** 链接或分享文案；抖音、视频号、B 站、小红书会提示「暂不支持」
+- 支持**上传本地视频文件**（mp4、mov、m4v、mkv、webm、avi，默认最大 2 GB）：视频号、小红书等无法按链接下载的视频，先保存到本机再拖进网页即可
 - 有人工字幕时直接用字幕，否则用本地 faster-whisper 语音识别（中英文自动识别）
 - ffmpeg 场景切换截图 + 感知哈希去重，默认最多 20 张
 - Claude 多模态分析：判定项目型 / 内容型（含置信度），按类型输出结构化内容和建议
 - 生成图文 Markdown，网页预览，下载 zip（`report.md` + `images/`）
 - 任务可取消、重试；服务只监听 `127.0.0.1`，数据只存本机
 
-尚未实现：PDF / Word 导出、历史筛选与标记、手动增删截图（V1）；抖音、视频号、B 站、小红书、本地上传（V2）。需求与设计见 `openspec/changes/add-video-analysis-mvp/`。
+尚未实现：PDF / Word 导出、历史筛选与标记、手动增删截图（V1）；抖音、视频号、B 站、小红书的链接下载（V2，可先用本地上传）。各项能力的规范见 `openspec/specs/`，历次变更见 `openspec/changes/archive/`。
 
 ## 🚀 快速开始
 
@@ -82,12 +83,14 @@ uv run vidlens                      # 打开 http://127.0.0.1:8765
 | `VIDLENS_SCENE_THRESHOLD` | `0.3` | 场景切换灵敏度（越小截图越多） |
 | `VIDLENS_KEEP_VIDEO` | 关闭 | 设为 `1` 时处理完保留原视频 |
 | `VIDLENS_COOKIES_FROM_BROWSER` | 无 | 如 `chrome`：使用浏览器登录状态下载需要登录的视频 |
+| `VIDLENS_MAX_UPLOAD_MB` | `2048` | 上传视频文件的大小上限（MB） |
 
 ## ❓ 常见问题
 
 - **提示「YouTube 触发了人机验证」**：YouTube 对本机 IP 做了反爬限制，稍后重试；若频繁出现，设置 `VIDLENS_COOKIES_FROM_BROWSER=chrome`。
 - **X 视频提示需要登录**：同上，使用浏览器 cookies。
 - **下载突然全部失败**：平台更新了反爬策略，升级 yt-dlp：`uv lock --upgrade-package yt-dlp && uv sync`。
+- **视频号 / 小红书视频怎么分析**：在手机或电脑上把视频保存为文件（或录屏），拖到网页的上传区域。上传的是副本，任务完成后自动删除（设置 `VIDLENS_KEEP_VIDEO=1` 可保留），原文件不受影响。
 - **分析阶段提示未配置凭据**：执行 `ant auth login` 或设置 `ANTHROPIC_API_KEY` 后，在网页上点「重试」。
 
 ## 🧑‍💻 开发

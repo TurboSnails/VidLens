@@ -9,7 +9,7 @@
 <body>
   <header class="site-header">
     <h1>VidLens 视镜</h1>
-    <p class="tagline">粘贴 YouTube / X 视频链接，自动生成分析文档</p>
+    <p class="tagline">粘贴 YouTube / X 视频链接，或上传本地视频文件，自动生成分析文档</p>
   </header>
 
   <div id="health-banner" class="health-banner hidden"></div>
@@ -26,6 +26,45 @@
       ></textarea>
       <div id="submit-error" class="submit-error hidden"></div>
       <button id="submit-btn" class="btn btn-primary">开始分析</button>
+
+      <!-- 上传区 -->
+      <div class="upload-divider"><span>或</span></div>
+      <div
+        id="upload-dropzone"
+        class="upload-dropzone"
+        tabindex="0"
+        role="button"
+        aria-label="拖入视频文件，或点击选择文件"
+      >
+        <div class="upload-dropzone-inner">
+          <span class="upload-icon" aria-hidden="true">⬆</span>
+          <span class="upload-hint-main">拖入视频文件，或 <span class="upload-pick-link">选择文件</span></span>
+          <span id="upload-hint-formats" class="upload-hint-formats">支持 mp4、mov、mkv 等格式</span>
+        </div>
+        <input
+          id="upload-file-input"
+          type="file"
+          accept="video/*,.mp4,.mov,.m4v,.mkv,.webm,.avi"
+          class="hidden"
+          aria-hidden="true"
+          tabindex="-1"
+        />
+      </div>
+
+      <!-- 上传进度区（上传中才显示） -->
+      <div id="upload-progress-area" class="upload-progress-area hidden">
+        <div class="upload-progress-info">
+          <span id="upload-filename" class="upload-filename"></span>
+          <button id="upload-cancel-btn" class="btn btn-sm btn-danger-outline">取消</button>
+        </div>
+        <div class="upload-progress-wrap">
+          <div id="upload-progress-bar" class="upload-progress-bar" style="width:0%"></div>
+        </div>
+        <div id="upload-progress-pct" class="upload-progress-pct" aria-live="polite">0%</div>
+      </div>
+
+      <!-- 上传错误提示 -->
+      <div id="upload-error" class="submit-error hidden"></div>
     </section>
 
     <!-- 任务列表 -->

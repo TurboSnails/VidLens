@@ -7,8 +7,11 @@ from vidlens.jobs.pipeline import Pipeline
 from vidlens.jobs.store import JobStore
 from vidlens.media.keyframes import FfmpegFrameExtractor
 from vidlens.media.transcribe import MediaTranscriber
+from vidlens.models import Platform
 from vidlens.report.export import MarkdownReportExporter
 from vidlens.report.markdown import MarkdownReportRenderer
+from vidlens.sources.local import LocalFileSource
+from vidlens.sources.routing import RoutingSource
 from vidlens.sources.url import parse_input
 from vidlens.sources.ytdlp import YtDlpSource
 from vidlens.stages import ReportExporter
@@ -17,9 +20,18 @@ from vidlens.stages import ReportExporter
 def build_manager(settings: Settings) -> JobManager:
     """构建包含所有真实依赖的 JobManager（未启动，由 API 的 lifespan 启动）。"""
     settings.jobs_dir.mkdir(parents=True, exist_ok=True)
+    ytdlp_source = YtDlpSource(settings)
+    local_source = LocalFileSource(settings)
+    routing = RoutingSource(
+        {
+            Platform.YOUTUBE: ytdlp_source,
+            Platform.X: ytdlp_source,
+            Platform.LOCAL: local_source,
+        }
+    )
     pipeline = Pipeline(
         settings,
-        source=YtDlpSource(settings),
+        source=routing,
         transcriber=MediaTranscriber(settings),
         frames=FfmpegFrameExtractor(settings),
         analyzer=ClaudeAnalyzer(settings),

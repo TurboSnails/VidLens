@@ -61,6 +61,30 @@ class JobStore:
         self._write(job)
         return job
 
+    def create_upload(self, display_name: str) -> Job:
+        """创建本地上传任务，状态 queued，原子写 job.json。
+
+        url = "local:<display_name>"，platform = LOCAL。
+        meta 由 JobManager.submit_upload 在移动文件后写入。
+        """
+        from vidlens.models import Platform
+
+        now = datetime.now(UTC)
+        job_id = _new_id()
+        job = Job(
+            id=job_id,
+            input=display_name,
+            url=f"local:{display_name}",
+            platform=Platform.LOCAL,
+            status=JobStatus.QUEUED,
+            created_at=now,
+            updated_at=now,
+        )
+        self._jobs_dir.mkdir(parents=True, exist_ok=True)
+        self.job_dir(job_id).mkdir(parents=True, exist_ok=True)
+        self._write(job)
+        return job
+
     def get(self, job_id: str) -> Job:
         """读取任务；不存在 → VidLensError(NOT_FOUND)。"""
         _validate_id(job_id)

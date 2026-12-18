@@ -10,6 +10,11 @@ const ERROR_MESSAGES = {
   PLATFORM_NOT_SUPPORTED_YET: "该平台暂不支持，敬请期待",
   NOT_FOUND: "任务不存在",
   INVALID_STATE: "当前状态不允许此操作",
+  UNSUPPORTED_FILE: "不支持该文件格式，请上传视频文件",
+  FILE_TOO_LARGE: "文件超出大小限制",
+  INSUFFICIENT_STORAGE: "服务器磁盘空间不足，请稍后再试",
+  VIDEO_TOO_LONG: "视频时长超出限制",
+  FORBIDDEN: "上传被拒绝（跨站请求校验失败）",
 };
 
 function friendlyError(code, message) {
@@ -44,6 +49,7 @@ const PLATFORM_NAMES = {
   bilibili: "B 站",
   weixin_channels: "微信视频号",
   xiaohongshu: "小红书",
+  local: "本地文件",
 };
 
 // ── API 请求工具 ──────────────────────────────────────────────────────
@@ -66,12 +72,27 @@ async function apiFetch(path, options = {}) {
   }
 }
 
+// ── 上传配置（从健康检查获取） ────────────────────────────────────────
+let uploadConfig = {
+  maxUploadMb: null,       // null = 不预检
+  uploadExtensions: null,  // null = 不预检
+};
+
 // ── 健康检查 ──────────────────────────────────────────────────────────
 async function checkHealth() {
   const banner = document.getElementById("health-banner");
   try {
     const { ok, data } = await apiFetch("/api/health");
     if (!ok) return;
+
+    // 读取上传配置
+    if (typeof data.max_upload_mb === "number") {
+      uploadConfig.maxUploadMb = data.max_upload_mb;
+    }
+    if (Array.isArray(data.upload_extensions)) {
+      uploadConfig.uploadExtensions = data.upload_extensions;
+      updateUploadHint();
+    }
 
     const warnings = [];
     if (!data.ffmpeg) {
@@ -92,6 +113,23 @@ async function checkHealth() {
   } catch {
     // 忽略健康检查失败
   }
+}
+
+function updateUploadHint() {
+  const el = document.getElementById("upload-hint-formats");
+  if (!el) return;
+  const exts = uploadConfig.uploadExtensions;
+  const mb = uploadConfig.maxUploadMb;
+  let text = "";
+  if (exts && exts.length > 0) {
+    text = "支持 " + exts.join("、") + " 格式";
+  } else {
+    text = "支持 mp4、mov、mkv 等格式";
+  }
+  if (mb) {
+    text += "，最大 " + mb + " MB";
+  }
+  el.textContent = text;
 }
 
 // ── 任务列表 ──────────────────────────────────────────────────────────
@@ -129,7 +167,8 @@ function buildJobCard(job) {
 
   const title = document.createElement("div");
   title.className = "job-title";
-  const titleText = job.meta?.title || job.url || job.input;
+  // issue: local 任务 job.url 是 "local:<文件名>"，不应作为显示标题
+  const titleText = job.meta?.title || job.input || (job.platform !== "local" ? job.url : null) || "";
   title.textContent = titleText;
 
   const meta = document.createElement("div");
@@ -236,7 +275,8 @@ async function refreshDetail(jobId) {
 
   const urlEl = document.createElement("p");
   urlEl.className = "detail-url";
-  urlEl.textContent = job.meta?.title || job.url || job.input;
+  // local 任务 job.url 是 "local:<文件名>"，不作为标题或链接显示
+  urlEl.textContent = job.meta?.title || job.input || (job.platform !== "local" ? job.url : null) || "";
   info.appendChild(urlEl);
 
   const statusEl = document.createElement("p");
@@ -246,7 +286,7 @@ async function refreshDetail(jobId) {
   statusEl.textContent = stageName ? `${statusText} · ${stageName}` : statusText;
   info.appendChild(statusEl);
 
-  if (job.stage_message) {
+  if (job.stage_message && (job.status === "running" || job.status === "queued")) {
     const msgEl = document.createElement("p");
     msgEl.className = "detail-stage-message";
     msgEl.textContent = job.stage_message;
@@ -372,6 +412,150 @@ async function submitJob() {
   }
 }
 
+// ── 文件上传 ──────────────────────────────────────────────────────────
+let activeXhr = null; // 当前正在进行的上传 XHR
+
+function setUploadBusy(busy) {
+  const dropzone = document.getElementById("upload-dropzone");
+  const submitBtn = document.getElementById("submit-btn");
+  if (busy) {
+    dropzone.classList.add("upload-busy");
+    dropzone.setAttribute("aria-disabled", "true");
+    submitBtn.disabled = true;
+  } else {
+    dropzone.classList.remove("upload-busy");
+    dropzone.removeAttribute("aria-disabled");
+    submitBtn.disabled = false;
+  }
+}
+
+function showUploadProgress(filename) {
+  const area = document.getElementById("upload-progress-area");
+  const fnEl = document.getElementById("upload-filename");
+  const pct = document.getElementById("upload-progress-pct");
+  const bar = document.getElementById("upload-progress-bar");
+  fnEl.textContent = filename;
+  pct.textContent = "0%";
+  bar.style.width = "0%";
+  area.classList.remove("hidden");
+}
+
+function updateUploadProgress(percent) {
+  const pct = document.getElementById("upload-progress-pct");
+  const bar = document.getElementById("upload-progress-bar");
+  pct.textContent = percent + "%";
+  bar.style.width = percent + "%";
+}
+
+function hideUploadProgress() {
+  document.getElementById("upload-progress-area").classList.add("hidden");
+}
+
+function showUploadError(msg) {
+  const el = document.getElementById("upload-error");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+}
+
+function clearUploadError() {
+  const el = document.getElementById("upload-error");
+  el.textContent = "";
+  el.classList.add("hidden");
+}
+
+/** 客户端预检（扩展名、大小），返回错误字符串或 null */
+function preCheckFile(file) {
+  const { maxUploadMb, uploadExtensions } = uploadConfig;
+  if (uploadExtensions) {
+    const ext = file.name.split(".").pop().toLowerCase();
+    if (!uploadExtensions.includes(ext)) {
+      return "不支持的文件格式（" + ext + "），支持：" + uploadExtensions.join("、");
+    }
+  }
+  if (maxUploadMb && file.size > maxUploadMb * 1024 * 1024) {
+    return "文件超出大小限制（最大 " + maxUploadMb + " MB）";
+  }
+  return null;
+}
+
+async function uploadFile(file) {
+  clearUploadError();
+  if (!file) return;
+
+  // 忽略多文件（只取第一个）时已在调用方处理；若用户拖入多个显示提示
+  const preErr = preCheckFile(file);
+  if (preErr) {
+    showUploadError(preErr);
+    return;
+  }
+
+  setUploadBusy(true);
+  showUploadProgress(file.name);
+
+  const xhr = new XMLHttpRequest();
+  activeXhr = xhr;
+
+  xhr.upload.onprogress = (e) => {
+    if (e.lengthComputable) {
+      updateUploadProgress(Math.round((e.loaded / e.total) * 100));
+    }
+  };
+
+  const result = await new Promise((resolve) => {
+    xhr.onload = () => resolve({ type: "load" });
+    xhr.onerror = () => resolve({ type: "error" });
+    xhr.onabort = () => resolve({ type: "abort" });
+
+    xhr.open("POST", "/api/uploads");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+    xhr.send(file);
+  });
+
+  activeXhr = null;
+  hideUploadProgress();
+  setUploadBusy(false);
+
+  if (result.type === "abort") {
+    showUploadError("已取消上传");
+    return;
+  }
+
+  if (result.type === "error") {
+    showUploadError("网络错误，上传失败");
+    return;
+  }
+
+  // load: check status
+  let data;
+  try {
+    data = JSON.parse(xhr.responseText);
+  } catch {
+    showUploadError("服务器响应异常");
+    return;
+  }
+
+  if (xhr.status !== 201) {
+    const msg = friendlyError(data.error?.code, data.error?.message);
+    showUploadError(msg);
+    return;
+  }
+
+  // 成功：刷新任务列表并打开任务详情
+  await loadJobList();
+  openDetail(data.id);
+}
+
+function handleFilesChosen(files) {
+  if (!files || files.length === 0) return;
+  if (files.length > 1) {
+    clearUploadError();
+    // 只上传第一个，给出提示
+    showUploadError("一次只能上传一个文件，已自动选取第一个");
+  }
+  uploadFile(files[0]);
+}
+
 // ── 初始化 ────────────────────────────────────────────────────────────
 document.getElementById("submit-btn").addEventListener("click", submitJob);
 
@@ -382,6 +566,56 @@ document.getElementById("url-input").addEventListener("keydown", (e) => {
 });
 
 document.getElementById("close-detail").addEventListener("click", closeDetail);
+
+// ── 上传区事件绑定 ────────────────────────────────────────────────────
+{
+  const dropzone = document.getElementById("upload-dropzone");
+  const fileInput = document.getElementById("upload-file-input");
+  const cancelBtn = document.getElementById("upload-cancel-btn");
+
+  // 点击或键盘激活打开文件选择器
+  dropzone.addEventListener("click", () => {
+    if (dropzone.getAttribute("aria-disabled") === "true") return;
+    fileInput.value = "";
+    fileInput.click();
+  });
+  dropzone.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (dropzone.getAttribute("aria-disabled") === "true") return;
+      fileInput.value = "";
+      fileInput.click();
+    }
+  });
+
+  fileInput.addEventListener("change", () => {
+    handleFilesChosen(fileInput.files);
+  });
+
+  // 拖放
+  dropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    if (dropzone.getAttribute("aria-disabled") === "true") return;
+    dropzone.classList.add("upload-dragover");
+  });
+  dropzone.addEventListener("dragleave", (e) => {
+    // 仅在离开整个 dropzone 时移除高亮
+    if (!dropzone.contains(e.relatedTarget)) {
+      dropzone.classList.remove("upload-dragover");
+    }
+  });
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("upload-dragover");
+    if (dropzone.getAttribute("aria-disabled") === "true") return;
+    handleFilesChosen(e.dataTransfer.files);
+  });
+
+  // 取消上传
+  cancelBtn.addEventListener("click", () => {
+    if (activeXhr) activeXhr.abort();
+  });
+}
 
 // 初始加载
 checkHealth();

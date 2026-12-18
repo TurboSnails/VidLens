@@ -28,10 +28,16 @@ class Settings(BaseModel):
     model: str = "claude-opus-5-5"
     effort: str = "medium"
     cookies_from_browser: str | None = None
+    max_upload_mb: int = 2048
 
     @property
     def jobs_dir(self) -> Path:
         return self.data_dir / "jobs"
+
+    @property
+    def uploads_dir(self) -> Path:
+        """上传暂存目录（接收中的 .part 文件）。"""
+        return self.data_dir / "uploads"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
@@ -47,6 +53,7 @@ class Settings(BaseModel):
             "VIDLENS_MODEL": ("model", str),
             "VIDLENS_EFFORT": ("effort", str),
             "VIDLENS_COOKIES_FROM_BROWSER": ("cookies_from_browser", str),
+            "VIDLENS_MAX_UPLOAD_MB": ("max_upload_mb", int),
         }
         for key, (field, convert) in mapping.items():
             raw = env.get(key)

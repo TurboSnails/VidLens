@@ -23,6 +23,8 @@ class Platform(StrEnum):
     WEIXIN_CHANNELS = "weixin_channels"
     BILIBILI = "bilibili"
     XIAOHONGSHU = "xiaohongshu"
+    # 用户上传的本地视频文件（不属于链接解析白名单）
+    LOCAL = "local"
 
 
 SUPPORTED_PLATFORMS: frozenset[Platform] = frozenset({Platform.YOUTUBE, Platform.X})
@@ -34,6 +36,7 @@ PLATFORM_NAMES: dict[Platform, str] = {
     Platform.WEIXIN_CHANNELS: "微信视频号",
     Platform.BILIBILI: "B 站",
     Platform.XIAOHONGSHU: "小红书",
+    Platform.LOCAL: "本地文件",
 }
 
 
