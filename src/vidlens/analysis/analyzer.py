@@ -15,7 +15,6 @@ from typing import Any
 
 import anthropic
 import pydantic
-from anthropic.lib._parse._transform import to_json_output_format
 
 from vidlens.analysis.prompt import build_system_prompt, build_user_content
 from vidlens.analysis_schema import (
@@ -214,8 +213,8 @@ class ClaudeAnalyzer:
             len(frames),
         )
 
-        # 生成 JSON schema 格式（SDK 内部函数，与 parse() 路径一致）
-        json_format = to_json_output_format(VideoAnalysis)
+        # 结构化输出：transform_schema 是 SDK 公开接口，与 parse() 内部生成的 schema 一致
+        json_format = {"type": "json_schema", "schema": anthropic.transform_schema(VideoAnalysis)}
 
         try:
             response = client.beta.messages.create(
