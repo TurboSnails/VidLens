@@ -6,10 +6,12 @@ Spec 场景覆盖：
 - 截图紧跟要点：要点引用 F03 → 要点下方有 F03 图片，说明带时间戳
 - YouTube 时间戳：83s → [01:23](url?t=83s)
 - 附录：40 段转写全部出现
+- HTML 渲染：头部是 <li> 列表、附录 N 段产生 N 个 <li>、说明不与 <img> 同段
 """
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -38,6 +40,7 @@ from vidlens.models import (
     TranscriptSource,
     VideoMeta,
 )
+from vidlens.report.export import MarkdownReportExporter
 from vidlens.report.markdown import MarkdownReportRenderer, render_markdown
 
 # ── 夹具 ────────────────────────────────────────────────────────────────────
@@ -470,3 +473,83 @@ class TestMarkdownReportRenderer:
                 analyzed_at=_analyzed_at(),
             )
         assert exc_info.value.code == ErrorCode.RENDER_FAILED
+
+
+# ── HTML 渲染断言（排版修复验证）────────────────────────────────────────────────
+
+
+def _render_to_html(md: str) -> str:
+    """把 Markdown 渲染为 HTML（使用 MarkdownReportExporter.preview_html）。"""
+    return MarkdownReportExporter().preview_html(md, job_id="test")
+
+
+class TestMarkdownHtmlRendering:
+    """验证 Markdown 渲染为 HTML 后的结构（Issue 3：排版修复）。"""
+
+    def test_header_renders_as_list_items(self) -> None:
+        """头部字段应渲染为 <li> 列表项（每项独立，不挤成一段）。"""
+        meta = _youtube_meta(title="测试视频")
+        analysis = _project_video_analysis()
+        md = render_markdown(meta, _simple_transcript(), [], analysis, _analyzed_at())
+        html = _render_to_html(md)
+
+        assert "<li>" in html, "头部字段应渲染为列表项 <li>"
+        # 至少有7个 <li>：平台/作者/时长/链接/分析时间/类型判定/建议结论
+        assert html.count("<li>") >= 7, f"应至少有 7 个 <li>，实际：{html.count('<li>')}"
+
+    def test_appendix_n_segments_produce_n_list_items(self) -> None:
+        """附录中 N 段转写应各自产生独立的 <li> 列表项。"""
+        meta = _youtube_meta()
+        n = 5
+        transcript = Transcript(
+            source=TranscriptSource.SUBTITLE,
+            language="zh",
+            segments=[
+                TranscriptSegment(
+                    start=float(i * 10),
+                    end=float(i * 10 + 9),
+                    text=f"唯一段落文本_{i + 1}",
+                )
+                for i in range(n)
+            ],
+        )
+        analysis = _project_video_analysis()
+        md = render_markdown(meta, transcript, [], analysis, _analyzed_at())
+        html = _render_to_html(md)
+
+        # 附录区域（## 附录 之后）的 li 元素
+        appendix_start = html.find("附录：完整转写")
+        assert appendix_start != -1, "应包含附录标题"
+        appendix_html = html[appendix_start:]
+
+        li_elements = re.findall(r"<li>(.*?)</li>", appendix_html, re.DOTALL)
+        segment_items = [
+            li for li in li_elements if any(f"唯一段落文本_{i + 1}" in li for i in range(n))
+        ]
+        assert len(segment_items) == n, f"应有 {n} 个附录段落 <li>，实际：{len(segment_items)}"
+
+    def test_caption_not_in_same_paragraph_as_image(self, tmp_path: Path) -> None:
+        """截图说明（斜体）不应与 <img> 在同一 <p> 中。"""
+        frames = _make_frames(1, tmp_path)
+        analysis = _content_video_analysis(frame_ids=["F01"])
+        meta = _youtube_meta()
+        md = render_markdown(meta, _simple_transcript(), frames, analysis, _analyzed_at())
+        html = _render_to_html(md)
+
+        # 找到每一个独立的 <p>...</p> 块（逐个查找，不跨段落）
+        p_blocks: list[str] = []
+        pos = 0
+        while True:
+            p_start = html.find("<p>", pos)
+            if p_start == -1:
+                break
+            p_end = html.find("</p>", p_start)
+            if p_end == -1:
+                break
+            p_blocks.append(html[p_start : p_end + 4])
+            pos = p_end + 4
+
+        img_paragraphs = [p for p in p_blocks if "<img" in p]
+        assert img_paragraphs, "应至少有一个包含 <img> 的 <p> 段落"
+        for p in img_paragraphs:
+            assert "<em>" not in p, f"图片段落不应包含说明文字（<em>）：{p[:200]}"

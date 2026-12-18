@@ -176,3 +176,33 @@ class TestPreviewSecurity:
         assert "<b>" not in html
         # 或者内容仍然可见（取决于 markdown-it 对行内 HTML 的处理）
         assert "&lt;b&gt;" in html or "<b>" not in html
+
+
+class TestExternalImageBlocking:
+    """Issue 4：外部图片屏蔽（防追踪）。"""
+
+    def test_external_image_not_rendered_as_img_tag(self) -> None:
+        """非 images/ 开头的图片链接不应渲染为 <img> 标签。"""
+        md = "![外部图](https://tracker.example.com/pixel.gif)"
+        exporter = MarkdownReportExporter()
+        html = exporter.preview_html(md, job_id="job1")
+
+        assert "<img" not in html, "外部图片不应渲染为 <img> 标签"
+        assert "tracker.example.com" not in html, "外部图片 URL 不应出现在 HTML 中"
+
+    def test_external_image_alt_text_shown(self) -> None:
+        """外部图片应以 alt 文本替代显示。"""
+        md = "![说明文字](https://external.com/image.png)"
+        exporter = MarkdownReportExporter()
+        html = exporter.preview_html(md, job_id="job1")
+
+        assert "说明文字" in html, "外部图片的 alt 文本应保留显示"
+
+    def test_local_image_still_works(self) -> None:
+        """本地图片（images/ 开头）应正常改写为 API 路径。"""
+        md = "![F01 · 00:00](images/F01.jpg)"
+        exporter = MarkdownReportExporter()
+        html = exporter.preview_html(md, job_id="job1")
+
+        assert "<img" in html, "本地图片应渲染为 <img> 标签"
+        assert 'src="/api/jobs/job1/files/report/images/F01.jpg"' in html

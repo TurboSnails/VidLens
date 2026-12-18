@@ -58,13 +58,14 @@ def _fmt_ts(meta: VideoMeta, seconds: float) -> str:
 
 
 def _image_line(frame: Frame, meta: VideoMeta) -> list[str]:
-    """生成截图的 Markdown 图片行 + 说明行。"""
+    """生成截图的 Markdown 图片行 + 说明行（空行分隔，让说明独立成段）。"""
     img_id = frame.id
     ts_str = format_timestamp(frame.t)
     url = timestamp_url(meta, frame.t)
     img_path = f"images/{img_id}.jpg"
     caption = f"*{img_id} · [{ts_str}]({url})*" if url else f"*{img_id} · {ts_str}*"
-    return [f"![{img_id} · {ts_str}]({img_path})", caption]
+    # 空行隔开图片与说明，使说明在 HTML 中独立成 <p> 而非与 <img> 同段
+    return [f"![{img_id} · {ts_str}]({img_path})", "", caption]
 
 
 def _render_project(
@@ -271,13 +272,13 @@ def render_markdown(
     rec_name = _RECOMMENDATION_NAMES.get(analysis.recommendation, str(analysis.recommendation))
     analyzed_str = analyzed_at.strftime("%Y-%m-%d %H:%M")
 
-    lines.append(f"**平台**：{platform_name}")
-    lines.append(f"**作者**：{meta.uploader or '（未知）'}")
-    lines.append(f"**时长**：{duration_str}")
-    lines.append(f"**原链接**：{video_url}")
-    lines.append(f"**分析时间**：{analyzed_str}")
-    lines.append(f"**类型判定**：{type_name}（置信度 {confidence_pct}%）  {analysis.type_reason}")
-    lines.append(f"**建议结论**：{rec_name}  {analysis.recommendation_reason}")
+    lines.append(f"- **平台**：{platform_name}")
+    lines.append(f"- **作者**：{meta.uploader or '（未知）'}")
+    lines.append(f"- **时长**：{duration_str}")
+    lines.append(f"- **原链接**：{video_url}")
+    lines.append(f"- **分析时间**：{analyzed_str}")
+    lines.append(f"- **类型判定**：{type_name}（置信度 {confidence_pct}%）  {analysis.type_reason}")
+    lines.append(f"- **建议结论**：{rec_name}  {analysis.recommendation_reason}")
 
     # ── 正文（按类型）──────────────────────────────────────────────
     lines.append("")
@@ -313,7 +314,7 @@ def render_markdown(
         lines.append("")
         for seg in transcript.segments:
             ts_link = _fmt_ts(meta, seg.start)
-            lines.append(f"[{ts_link}] {seg.text}")
+            lines.append(f"- [{ts_link}] {seg.text}")
 
     return "\n".join(lines)
 

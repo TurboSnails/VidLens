@@ -23,8 +23,38 @@ def _make_md_renderer() -> MarkdownIt:
     return MarkdownIt("commonmark", {"html": False}).enable("table")
 
 
-# 预编译：匹配 img src 中的相对路径 images/<文件名>
-_IMG_SRC_RE = re.compile(r'src="images/([^"]+)"')
+# 预编译：匹配 <img> 标签（自闭合，markdown-it 输出格式）
+_IMG_TAG_RE = re.compile(r"<img\b(?:[^>]*)/?>")
+
+
+def _process_img_tags(html: str, job_id: str) -> str:
+    """改写本地图片路径；屏蔽外部图片（以 alt 文本替代）。
+
+    markdown-it 输出的 img 标签示例：
+        <img src="images/F01.jpg" alt="F01 · 00:00" />
+        <img src="https://external.com/img.png" alt="外部图片" />
+
+    - src 以 "images/" 开头 → 改写为 /api/jobs/{job_id}/files/report/images/<name>
+    - 其他 src（外部链接）→ 仅显示 alt 文本，不渲染为可加载的图片元素
+    """
+
+    def replace_img(m: re.Match[str]) -> str:
+        tag = m.group(0)
+        src_m = re.search(r'\bsrc="([^"]*)"', tag)
+        if not src_m:
+            # 无 src 属性：直接屏蔽
+            alt_m = re.search(r'\balt="([^"]*)"', tag)
+            return str(alt_m.group(1)) if alt_m else ""
+        src = src_m.group(1)
+        if src.startswith("images/"):
+            fname = src[len("images/") :]
+            new_src = f"/api/jobs/{job_id}/files/report/images/{fname}"
+            return tag.replace(f'src="{src}"', f'src="{new_src}"')
+        # 外部图片：用 alt 文本（或空字符串）替代，不渲染图片元素
+        alt_m = re.search(r'\balt="([^"]*)"', tag)
+        return str(alt_m.group(1)) if alt_m else ""
+
+    return _IMG_TAG_RE.sub(replace_img, html)
 
 
 class MarkdownReportExporter:
@@ -35,14 +65,11 @@ class MarkdownReportExporter:
 
         - 禁用原始 HTML（html=False）：防止 <script>、内联事件等执行
         - markdown-it 'commonmark' 预设自动拒绝 javascript: 链接（不生成可点击锚点）
+        - 外部图片（src 不以 images/ 开头）不渲染为图片元素，仅显示 alt 文本
         """
         md = _make_md_renderer()
         html = md.render(markdown)
-        # 将 src="images/F01.jpg" 改写为完整 API 路径
-        html = _IMG_SRC_RE.sub(
-            lambda m: f'src="/api/jobs/{job_id}/files/report/images/{m.group(1)}"',
-            html,
-        )
+        html = _process_img_tags(html, job_id)
         return html
 
     def zip_bytes(self, job_dir: Path) -> bytes:
