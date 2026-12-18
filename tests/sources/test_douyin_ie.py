@@ -32,9 +32,12 @@ def _make_router_data(
     *,
     item_list: list[Any] | None = None,
     filter_list: list[Any] | None = None,
-    page_key_prefix: str = "video",
+    page_key: str = "video_(id)/page",
 ) -> str:
-    """生成最小 window._ROUTER_DATA HTML 片段。"""
+    """生成最小 window._ROUTER_DATA HTML 片段。
+
+    page_key 默认使用 iesdouyin.com 实测的字面量键 "video_(id)/page"。
+    """
     if item_list is None:
         item_list = [
             {
@@ -54,7 +57,7 @@ def _make_router_data(
 
     data = {
         "loaderData": {
-            f"{page_key_prefix}_{video_id}/page": {
+            page_key: {
                 "videoInfoRes": {
                     "item_list": item_list,
                     "filter_list": filter_list,

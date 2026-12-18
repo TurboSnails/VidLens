@@ -85,16 +85,19 @@ def _map_ydl_error(exc: Exception) -> VidLensError:
     优先从 VidLensExtractorError 解包原始 VidLensError（携带抖音等平台给出的原因文本）；
     其余错误按关键词映射表处理，兜底 DOWNLOAD_FAILED。
     """
-    # 先尝试从 DownloadError.exc_info[1] 或 __cause__ 中取出 VidLensExtractorError
-    _inner: BaseException | None = None
+    # 先尝试从 VidLensExtractorError 解包原始 VidLensError。
+    # 检查范围：exc 本身、exc_info[1]、__cause__、__context__（yt-dlp 版本不同，包装方式有差异）
+    _candidates: list[BaseException] = [exc]
     if isinstance(exc, _DownloadError):
         exc_info = getattr(exc, "exc_info", None)
-        if exc_info is not None and len(exc_info) >= 2:
-            _inner = exc_info[1]
-    if _inner is None:
-        _inner = exc.__cause__
-    if _inner is not None:
-        vidlens_err = getattr(_inner, "vidlens_error", None)
+        if exc_info is not None and len(exc_info) >= 2 and exc_info[1] is not None:
+            _candidates.append(exc_info[1])
+    if exc.__cause__ is not None:
+        _candidates.append(exc.__cause__)
+    if exc.__context__ is not None:
+        _candidates.append(exc.__context__)
+    for _candidate in _candidates:
+        vidlens_err = getattr(_candidate, "vidlens_error", None)
         if isinstance(vidlens_err, VidLensError):
             return vidlens_err
 

@@ -92,9 +92,11 @@ def parse_share_page(html: str, video_id: str) -> dict[str, Any]:
     # 定位 videoInfoRes
     try:
         loader_data: dict[str, Any] = router_data["loaderData"]
-        page_key = f"video_{video_id}/page"
+        # 实测：iesdouyin.com 的 loaderData 键为字面量 "video_(id)/page"
+        # 其中 "(id)" 是路由模板参数名，而非实际作品编号
+        page_key = "video_(id)/page"
         if page_key not in loader_data:
-            page_key = f"note_{video_id}/page"
+            page_key = "note_(id)/page"
         video_info_res: dict[str, Any] = loader_data[page_key]["videoInfoRes"]
         item_list: list[Any] = video_info_res.get("item_list") or []
         filter_list: list[Any] = video_info_res.get("filter_list") or []
