@@ -3,8 +3,9 @@
 import logging
 import threading
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
+from typing import Any
 
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, JobCancelled, VidLensError
@@ -249,7 +250,13 @@ class Pipeline:
                     frames_progress[0] = 1.0
                     f_future = None
 
-                # 等待完成，出错时取消另一侧
+                # 任一侧先出错就立即取消另一侧，不必等它自然结束
+                futures: list[Future[Any]] = [f for f in (t_future, f_future) if f is not None]
+                if futures:
+                    _, not_done = wait(futures, return_when=FIRST_EXCEPTION)
+                    if not_done:
+                        internal_token.cancel()
+
                 if t_future is not None:
                     try:
                         new_transcript = t_future.result()
@@ -264,8 +271,10 @@ class Pipeline:
                         f_error = exc
                         internal_token.cancel()
 
-            # 重新抛出第一个错误
-            first_error = t_error if t_error is not None else f_error
+            # 重新抛出真正的错误：一侧因另一侧失败被联动取消时，JobCancelled 不应掩盖原始错误
+            errors = [e for e in (t_error, f_error) if e is not None]
+            real_errors = [e for e in errors if not isinstance(e, JobCancelled)]
+            first_error = real_errors[0] if real_errors else (errors[0] if errors else None)
             if first_error is not None:
                 raise first_error
 

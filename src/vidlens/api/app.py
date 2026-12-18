@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -32,12 +32,12 @@ _CODE_STATUS: dict[str, int] = {
     ErrorCode.INVALID_STATE: 409,
 }
 
-# HTTP 状态码 → 错误码（用于全局 HTTPException 处理器）
-_STATUS_CODE: dict[int, str] = {
-    400: "BAD_REQUEST",
-    404: ErrorCode.NOT_FOUND,
-    405: "METHOD_NOT_ALLOWED",
-    422: ErrorCode.INVALID_INPUT,
+# HTTP 状态码 → (错误码, 中文说明)，用于全局 HTTPException 处理器
+_STATUS_ERROR: dict[int, tuple[ErrorCode, str]] = {
+    400: (ErrorCode.INVALID_INPUT, "请求格式不正确"),
+    404: (ErrorCode.NOT_FOUND, "接口不存在"),
+    405: (ErrorCode.INVALID_INPUT, "不支持该请求方法"),
+    422: (ErrorCode.INVALID_INPUT, "请求参数不正确"),
 }
 
 
@@ -217,25 +217,20 @@ def create_app(
         except VidLensError as exc:
             return _error_response(exc.code, exc.message)
 
-        # issue 9: 只允许 frames/ 和 report/ 子目录，防止泄露 job.json/media.json
-        path_parts = Path(file_path).parts
-        if not path_parts or path_parts[0] not in ("frames", "report"):
-            return _error_response(ErrorCode.NOT_FOUND, "文件不存在")
-
+        # 只允许 frames/ 和 report/ 子目录，防止泄露 job.json/media.json。
+        # 必须在 resolve 之后校验，否则 frames/../job.json 可以绕过前缀检查。
         job_dir = (settings.jobs_dir / job_id).resolve()
+        allowed = (job_dir / "frames", job_dir / "report")
         try:
             target = (job_dir / file_path).resolve()
-        except Exception as exc:
-            raise HTTPException(status_code=404) from exc
+        except (OSError, RuntimeError, ValueError):
+            return _error_response(ErrorCode.NOT_FOUND, "文件不存在")
 
-        # 目录穿越校验
-        try:
-            target.relative_to(job_dir)
-        except ValueError as exc:
-            raise HTTPException(status_code=404) from exc
+        if not any(target.is_relative_to(base) for base in allowed):
+            return _error_response(ErrorCode.NOT_FOUND, "文件不存在")
 
-        if not target.exists() or not target.is_file():
-            raise HTTPException(status_code=404)
+        if not target.is_file():
+            return _error_response(ErrorCode.NOT_FOUND, "文件不存在")
 
         return FileResponse(str(target))
 
@@ -250,9 +245,9 @@ def create_app(
     # ── issue 1: 全局 StarletteHTTPException → 统一错误格式 ─────────────
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        code = _STATUS_CODE.get(exc.status_code, "INTERNAL")
+        code, message = _STATUS_ERROR.get(exc.status_code, (ErrorCode.INTERNAL, "服务内部错误"))
         return JSONResponse(
-            {"error": {"code": code, "message": str(exc.detail)}},
+            {"error": {"code": code, "message": message}},
             status_code=exc.status_code,
         )
 

@@ -352,3 +352,28 @@ def test_origin_check_rejects_evil(settings: Settings, store: JobStore) -> None:
             headers={"origin": "http://evil.com"},
         )
     assert resp.status_code == 403
+
+
+# ── 复审 N1：前缀检查必须在 resolve 之后，frames/../job.json 不得读出 ────────
+@pytest.mark.parametrize(
+    "path",
+    ["frames%2F..%2Fjob.json", "report%2F..%2Fjob.json", "frames%2F..%2Fmedia.json"],
+)
+def test_file_prefix_bypass_via_dotdot_returns_404(client: TestClient, path: str) -> None:
+    created = client.post("/api/jobs", json={"input": YT_URL}).json()
+    job_id = created["id"]
+    resp = client.get(f"/api/jobs/{job_id}/files/{path}")
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == ErrorCode.NOT_FOUND
+
+
+# ── 复审 N2：全局错误处理返回枚举内错误码与中文说明 ────────────────────────
+def test_http_errors_use_enum_codes_and_chinese(client: TestClient) -> None:
+    not_found = client.get("/api/nope").json()["error"]
+    assert not_found["code"] == ErrorCode.NOT_FOUND
+    assert not_found["message"] == "接口不存在"
+    method = client.delete("/api/health")
+    assert method.status_code == 405
+    err = method.json()["error"]
+    assert err["code"] in set(ErrorCode)
+    assert err["message"] == "不支持该请求方法"

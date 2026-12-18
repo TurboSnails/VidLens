@@ -390,3 +390,48 @@ def test_stop_cancels_running_task_as_interrupted(settings: Settings, store: Job
     assert final.status == JobStatus.FAILED
     assert final.error is not None
     assert final.error.code == ErrorCode.INTERRUPTED
+
+
+# ── 复审 N3：stop() 先置停止标记再取消，快速结束的任务也会改写为 INTERRUPTED ──
+def test_stop_marks_interrupted_even_when_task_exits_immediately(
+    settings: Settings, store: JobStore
+) -> None:
+    running_event = threading.Event()
+
+    class FastExitSource(FakeVideoSource):
+        def download(self, meta, dest_dir, progress, cancel):  # type: ignore[override]
+            running_event.set()
+            while not cancel.cancelled:
+                time.sleep(0.001)
+            cancel.raise_if_cancelled()
+            return super().download(meta, dest_dir, progress, cancel)
+
+    manager = build_manager(settings, store, source=FastExitSource())
+    manager.start()
+    job = manager.submit(YT_URL)
+    assert running_event.wait(timeout=5)
+    manager.stop()
+    final = store.get(job.id)
+    assert final.status == JobStatus.FAILED
+    assert final.error is not None
+    assert final.error.code == ErrorCode.INTERRUPTED
+
+
+def test_user_cancel_is_not_rewritten_by_later_stop(settings: Settings, store: JobStore) -> None:
+    running_event = threading.Event()
+
+    class SlowSource(FakeVideoSource):
+        def download(self, meta, dest_dir, progress, cancel):  # type: ignore[override]
+            running_event.set()
+            for _ in range(200):
+                cancel.raise_if_cancelled()
+                time.sleep(0.01)
+            return super().download(meta, dest_dir, progress, cancel)
+
+    manager = build_manager(settings, store, source=SlowSource())
+    manager.start()
+    job = manager.submit(YT_URL)
+    assert running_event.wait(timeout=5)
+    manager.cancel(job.id)
+    manager.stop()
+    assert store.get(job.id).status == JobStatus.CANCELLED

@@ -269,7 +269,8 @@ class FfmpegFrameExtractor:
         except VidLensError as exc:
             # 场景检测失败（含超时）→ 降级到均匀采样
             logger.warning("场景检测失败，降级到均匀采样：%s", exc.message)
-            fallback_msg = "场景检测超时，已改为均匀截图"
+            reason = "超时" if "超时" in exc.message else "失败"
+            fallback_msg = f"场景检测{reason}，已改为均匀截图"
             scene_times = []
 
         # 3. 计算候选时间（纯函数）

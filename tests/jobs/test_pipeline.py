@@ -305,3 +305,46 @@ def test_parallel_stage_cancel_propagates(settings: Settings, store: JobStore) -
     final = store.get(job.id)
     assert final.status == JobStatus.FAILED
     assert frames_cancelled.is_set(), "抽帧任务未被取消"
+
+
+def test_frames_failure_cancels_transcribe_without_waiting(
+    settings: Settings, store: JobStore
+) -> None:
+    """复审第 6 条：抽帧先失败时，应立即取消转写，而不是等转写跑完。"""
+    transcribe_started = threading.Event()
+    transcribe_cancelled = threading.Event()
+
+    class SlowTranscriber(FakeTranscriber):
+        def transcribe(self, media, progress, cancel):  # type: ignore[override]
+            transcribe_started.set()
+            for _ in range(200):  # 最长 10 秒
+                if cancel.cancelled:
+                    transcribe_cancelled.set()
+                    cancel.raise_if_cancelled()
+                time.sleep(0.05)
+            return super().transcribe(media, progress, cancel)
+
+    class FailingFrames(FakeFrameExtractor):
+        def extract(self, video_path, frames_dir, duration_s, progress, cancel):  # type: ignore[override]
+            transcribe_started.wait(timeout=5)
+            raise VidLensError(ErrorCode.FRAMES_FAILED, "抽帧失败")
+
+    pipeline = Pipeline(
+        settings=settings,
+        source=FakeVideoSource(),
+        transcriber=SlowTranscriber(),
+        frames=FailingFrames(),
+        analyzer=FakeAnalyzer(),
+        renderer=FakeReportRenderer(),
+    )
+    job = submit_job(store)
+    started = time.monotonic()
+    pipeline.run(job, store, CancelToken())
+    elapsed = time.monotonic() - started
+
+    final = store.get(job.id)
+    assert final.status == JobStatus.FAILED
+    assert final.error is not None
+    assert final.error.code == ErrorCode.FRAMES_FAILED
+    assert transcribe_cancelled.is_set()
+    assert elapsed < 3

@@ -9,6 +9,7 @@ spec 场景对照：
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import subprocess
 from pathlib import Path
@@ -794,3 +795,29 @@ def test_asr_silent_video_produces_empty_transcript(tmp_path: Path) -> None:
     assert result.source == TranscriptSource.NONE, (
         f"静音视频应返回 source=none，实际 source={result.source}，segments={result.segments}"
     )
+
+
+def test_non_timeout_detect_failure_message_says_failed(tmp_path: Path) -> None:
+    """复审 N4：场景检测非超时失败时，降级提示不应写“超时”。"""
+    from vidlens.errors import ErrorCode, VidLensError
+    from vidlens.media.keyframes import FfmpegFrameExtractor
+
+    settings = Settings(data_dir=tmp_path, max_frames=3)
+    extractor = FfmpegFrameExtractor(settings)
+    messages: list[str] = []
+
+    def failing_detect(p: Path, thr: float, c: CancelToken, to: float) -> list[float]:
+        raise VidLensError(ErrorCode.FRAMES_FAILED, "ffmpeg 退出码 1")
+
+    # 无真实视频，截图阶段失败无妨；只关心降级提示
+    with contextlib.suppress(VidLensError):
+        extractor._extract_with_detect(
+            tmp_path / "v.mp4",
+            tmp_path / "frames",
+            10.0,
+            lambda f, m: messages.append(m),
+            CancelToken(),
+            failing_detect,
+        )
+    assert any("场景检测失败" in m for m in messages), messages
+    assert not any("超时" in m for m in messages), messages

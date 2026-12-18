@@ -49,6 +49,6 @@
 ## 9. 集成与验证（Orchestrator + Verifier）
 
 - [x] 9.1 [infra] 合入 A/B/C/D 泳道，把真实阶段实现接入 `jobs/pipeline.py` 的默认装配；验收：通用验收命令全绿。依赖：2.3、3.2、4.2、5.2、6.3、7.4、8.1
-- [ ] 9.2 [infra] 端到端（tracer bullet 真实验证）：启动服务，用一个公开 YouTube 链接跑到分析阶段之前全部成功（下载、转写、抽帧），记录各阶段耗时；有 Claude 凭据时跑完全流程并检查文档；验收：`network` 标记测试或手工运行记录写入 verification.md。依赖：9.1
-- [ ] 9.3 [web] 浏览器验收：提交合法链接看到进度、提交抖音链接看到中文提示、完成任务预览与下载；验收：截图存入 `openspec/changes/add-video-analysis-mvp/evidence/`。依赖：9.2
-- [ ] 9.4 [infra] 独立审查（Reviewer ≠ Implementer）按 Standards 与 Spec 两轴审查全部改动，问题修复后复审；验证报告 `verification.md` 填写完毕；README 补充安装与使用说明。依赖：9.3
+- [x] 9.2 [infra] 端到端（tracer bullet 真实验证）：启动服务，用一个公开 YouTube 链接跑到分析阶段之前全部成功（下载、转写、抽帧），记录各阶段耗时；有 Claude 凭据时跑完全流程并检查文档（本机无凭据，真实模型调用待用户配置后补跑，见 verification.md）；验收：`network` 标记测试或手工运行记录写入 verification.md。依赖：9.1
+- [x] 9.3 [web] 浏览器验收：提交合法链接看到进度、提交抖音链接看到中文提示、完成任务预览与下载；验收：截图存入 `openspec/changes/add-video-analysis-mvp/evidence/`。依赖：9.2
+- [x] 9.4 [infra] 独立审查（Reviewer ≠ Implementer）按 Standards 与 Spec 两轴审查全部改动，问题修复后复审；验证报告 `verification.md` 填写完毕；README 补充安装与使用说明。依赖：9.3

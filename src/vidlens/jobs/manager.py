@@ -39,6 +39,8 @@ class JobManager:
 
         self._queue: queue.Queue[str] = queue.Queue()
         self._worker: threading.Thread | None = None
+        # 用户主动取消的运行中任务：服务停止时不得改写为 INTERRUPTED
+        self._user_cancelled: set[str] = set()
         self._stop_event = threading.Event()
 
         # _lock 保护「领取任务 / cancel / retry」的原子读改写：
@@ -67,11 +69,11 @@ class JobManager:
 
     def stop(self) -> None:
         """停止工作线程；取消正在运行的任务（以 INTERRUPTED 结束，可重试）。"""
-        # issue 5: 先取消正在运行的任务
+        # 先置停止标记再取消：任务即使立刻结束，工作线程也能看到标记并改写为 INTERRUPTED
+        self._stop_event.set()
         with self._lock:
             if self._running_token is not None:
                 self._running_token.cancel()
-        self._stop_event.set()
         # 唤醒阻塞的 get（哨兵不计入 pending）
         with contextlib.suppress(queue.Full):
             self._queue.put_nowait("__stop__")
@@ -114,6 +116,7 @@ class JobManager:
 
             # running（已在锁内，running_id/token 一定是最新的）
             if self._running_id == job_id and self._running_token is not None:
+                self._user_cancelled.add(job_id)
                 self._running_token.cancel()
 
         return self._store.get(job_id)
@@ -222,8 +225,11 @@ class JobManager:
                     with self._lock:
                         self._running_id = None
                         self._running_token = None
-                    # issue 5: stop() 中断时，将 cancelled 改写为 failed/INTERRUPTED（可重试）
-                    if self._stop_event.is_set():
+                        user_cancelled = job_id in self._user_cancelled
+                        self._user_cancelled.discard(job_id)
+                    # issue 5: stop() 中断时，将 cancelled 改写为 failed/INTERRUPTED（可重试）；
+                    # 用户主动取消的保持 cancelled
+                    if self._stop_event.is_set() and not user_cancelled:
                         try:
                             cur = self._store.get(job_id)
                             if cur.status == JobStatus.CANCELLED:
