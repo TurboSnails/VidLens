@@ -1,0 +1,26 @@
+schema: spec-driven
+
+context: |
+  Language: zh-CN
+  All artifacts must be written in zh-CN.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+  项目：VidLens（视镜），本机运行的视频分析工具，个人自用。
+  技术栈：Python 3.12 + uv；FastAPI + uvicorn（只监听 127.0.0.1）；yt-dlp 下载；
+  faster-whisper 转写；ffmpeg 抽帧；Anthropic Python SDK（Claude 多模态）分析；
+  原生 HTML/JS 网页，无前端构建。数据存本地 data/ 目录（JSON + 文件），无数据库。
+  部署方式：用户本机 `uv run vidlens`。
+
+rules:
+  proposal:
+    - 第一段写明模式（快速/标准/严格）与理由
+    - 包含“明确不做”一节
+  specs:
+    - 每条需求至少一个 WHEN/THEN 场景
+    - 涉及外部输入（URL、模型输出、文件路径）的需求必须包含安全场景
+  design:
+    - API 变更必须给出错误码表与向后兼容策略
+    - 新增外部依赖必须说明适配层与测试替身方式
+  tasks:
+    - 每条任务标注层、涉及文件、验收方式、依赖
+    - 第一条任务是最窄的端到端路径或契约

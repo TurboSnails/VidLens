@@ -1,0 +1,32 @@
+WEBVTT
+Kind: captions
+Language: zh-Hans
+
+NOTE
+This is a note block and should be skipped.
+
+STYLE
+::cue {
+  color: white;
+}
+
+1
+00:00:01.000 --> 00:00:03.500 align:start position:0%
+<c>你好，</c><00:00:01.500><c>欢迎收看</c><00:00:02.000><c>本期节目</c>
+
+2
+00:00:03.500 --> 00:00:06.000
+<b>今天</b>我们来讲 &amp; Python &lt;入门&gt;
+
+3
+00:00:06.000 --> 00:00:08.000
+今天我们来讲 &amp; Python &lt;入门&gt;
+
+4
+00:00:08.000 --> 00:00:10.500
+让我们开始吧！
+
+5
+00:00:10.500 --> 00:00:12.000
+
+

@@ -1,2 +1,102 @@
-# VidLens
-VidLens：丢一个视频链接，自动拆解内容、截取关键画面，生成图文分析文档。
+# VidLens（视镜）
+
+> 丢一个视频链接，还你一份带图的分析文档。
+
+## 📌 简介
+
+VidLens 是一个跨平台的视频内容分析工具。输入视频链接，自动提取画面与语音，
+借助大模型完成内容理解、分类与总结，输出图文并茂的文档，
+帮你快速判断视频的价值与用途。
+
+## ✨ 核心功能
+
+- 🔗 **多平台链接解析**：支持微信视频号、抖音、X、YouTube（可扩展 B 站、小红书等）
+- 🎙️ **语音转文字**：自动提取视频音频并转写为文本
+- 🖼️ **关键帧截图**：智能识别场景切换，截取有代表性的画面
+- 🧠 **内容分析与分类**：判断视频类型
+  - **项目型**：产品演示、App 展示、技术实现等 → 输出功能拆解、页面结构、技术点
+  - **内容型**：知识分享、观点、教程等 → 输出核心观点与要点汇总
+- 📄 **图文文档生成**：一键导出 Markdown / PDF / Word，截图与文字对应排版
+- ✅ **决策辅助**：给出"可作为新项目参考"或"仅作内容汇总"的建议，由你最终决定
+
+## 🔄 工作流程
+
+视频链接 → 解析下载 → 抽帧截图 + 语音转写 → AI 分析分类 → 生成图文文档 → 人工决策
+
+## 🎯 适用场景
+
+- 刷到好的 App / 产品演示，想快速拆解做竞品参考
+- 收藏的知识类视频太多，想沉淀成可检索的文字笔记
+- 为新项目做灵感调研、需求梳理
+
+## 🛠️ 技术栈
+
+- 客户端：本机网页（MVP）；后续 Flutter / Jetpack Compose
+- 视频处理：yt-dlp、FFmpeg
+- 语音识别：faster-whisper（本地）
+- 内容分析：Claude 多模态模型（Anthropic Python SDK）
+- 文档输出：Markdown / PDF / DOCX
+
+## 🚧 当前状态：MVP
+
+已实现（本机网页版）：
+
+- 支持 **YouTube、X（Twitter）** 链接或分享文案；抖音、视频号、B 站、小红书会提示「暂不支持」
+- 有人工字幕时直接用字幕，否则用本地 faster-whisper 语音识别（中英文自动识别）
+- ffmpeg 场景切换截图 + 感知哈希去重，默认最多 20 张
+- Claude 多模态分析：判定项目型 / 内容型（含置信度），按类型输出结构化内容和建议
+- 生成图文 Markdown，网页预览，下载 zip（`report.md` + `images/`）
+- 任务可取消、重试；服务只监听 `127.0.0.1`，数据只存本机
+
+尚未实现：PDF / Word 导出、历史筛选与标记、手动增删截图（V1）；抖音、视频号、B 站、小红书、本地上传（V2）。需求与设计见 `openspec/changes/add-video-analysis-mvp/`。
+
+## 🚀 快速开始
+
+前置条件：macOS 或 Linux，已安装 [uv](https://docs.astral.sh/uv/)、ffmpeg（含 ffprobe）、Node.js（yt-dlp 处理 YouTube 时需要 JS 运行时）。
+
+```bash
+# 1. 安装依赖
+uv sync
+
+# 2. 配置 Claude 凭据（二选一）
+ant auth login                      # 推荐：浏览器登录 Claude Console 账号
+export ANTHROPIC_API_KEY=sk-ant-…   # 或者使用 API Key
+
+# 3. 启动
+uv run vidlens                      # 打开 http://127.0.0.1:8765
+```
+
+首次处理没有字幕的视频时，会自动下载语音识别模型（`small` 约 500MB）。
+
+## ⚙️ 配置（环境变量，均可选）
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `VIDLENS_DATA_DIR` | `./data` | 任务、截图、文档的存放目录 |
+| `VIDLENS_PORT` | `8765` | 端口（只监听 127.0.0.1） |
+| `VIDLENS_MODEL` | `claude-opus-5-5` | 分析用的 Claude 模型 |
+| `VIDLENS_EFFORT` | `medium` | 模型推理强度：`low` / `medium` / `high` |
+| `VIDLENS_WHISPER_MODEL` | `small` | faster-whisper 模型：`tiny` / `base` / `small` / `medium` … |
+| `VIDLENS_MAX_DURATION` | `1800` | 视频时长上限（秒） |
+| `VIDLENS_MAX_FRAMES` | `20` | 截图数量上限 |
+| `VIDLENS_SCENE_THRESHOLD` | `0.3` | 场景切换灵敏度（越小截图越多） |
+| `VIDLENS_KEEP_VIDEO` | 关闭 | 设为 `1` 时处理完保留原视频 |
+| `VIDLENS_COOKIES_FROM_BROWSER` | 无 | 如 `chrome`：使用浏览器登录状态下载需要登录的视频 |
+
+## ❓ 常见问题
+
+- **提示「YouTube 触发了人机验证」**：YouTube 对本机 IP 做了反爬限制，稍后重试；若频繁出现，设置 `VIDLENS_COOKIES_FROM_BROWSER=chrome`。
+- **X 视频提示需要登录**：同上，使用浏览器 cookies。
+- **下载突然全部失败**：平台更新了反爬策略，升级 yt-dlp：`uv lock --upgrade-package yt-dlp && uv sync`。
+- **分析阶段提示未配置凭据**：执行 `ant auth login` 或设置 `ANTHROPIC_API_KEY` 后，在网页上点「重试」。
+
+## 🧑‍💻 开发
+
+开发流程与规范见 `AGENTS.md`。常用命令：
+
+```bash
+uv run ruff check . && uv run ruff format --check .   # lint 与格式
+uv run mypy src                                        # 类型检查（strict）
+uv run pytest                                          # 单元 + 集成测试（默认跳过 network、slow）
+uv run pytest -m slow                                  # 需要下载 whisper 模型的测试
+```
