@@ -144,22 +144,77 @@ class TestYouTubeUrls:
 # ---------------------------------------------------------------------------
 
 
+class TestDouyinUrls:
+    """抖音受支持平台场景（task 2.2 / link-resolution spec）。"""
+
+    def test_douyin_video_url(self) -> None:
+        """Scenario: 受支持平台 - www.douyin.com/video/<id>"""
+        result = parse_input("https://www.douyin.com/video/6961737553342991651")
+        assert result.platform == Platform.DOUYIN
+        assert result.url == "https://www.douyin.com/video/6961737553342991651"
+
+    def test_douyin_short_link(self) -> None:
+        """Scenario: 抖音分享文案 - v.douyin.com 短链被识别，不访问短链"""
+        result = parse_input(
+            "7.43 复制打开抖音，看看【某某的作品】… https://v.douyin.com/AbCd123/ 01/01 abc:/"
+        )
+        assert result.platform == Platform.DOUYIN
+        assert result.url == "https://v.douyin.com/AbCd123/"
+
+    def test_douyin_modal_id(self) -> None:
+        """Scenario: 抖音网页链接 - modal_id 参数规范化"""
+        result = parse_input("https://www.douyin.com/jingxuan?modal_id=6961737553342991651")
+        assert result.platform == Platform.DOUYIN
+        assert result.url == "https://www.douyin.com/video/6961737553342991651"
+
+    def test_douyin_iesdouyin_share(self) -> None:
+        """Scenario: 抖音网页链接 - iesdouyin.com/share/video/<id> 规范化"""
+        result = parse_input("https://www.iesdouyin.com/share/video/6961737553342991651/?region=CN")
+        assert result.platform == Platform.DOUYIN
+        assert result.url == "https://www.douyin.com/video/6961737553342991651"
+
+    def test_douyin_non_video_link_raises_unsupported_url(self) -> None:
+        """Scenario: 抖音非作品链接 - /user/ 路径 → UNSUPPORTED_URL"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://www.douyin.com/user/MS4wLjAB")
+        err = exc_info.value
+        assert err.code == ErrorCode.UNSUPPORTED_URL
+
+    def test_douyin_live_subdomain_raises_unsupported_url(self) -> None:
+        """Scenario: 抖音非作品链接 - live.douyin.com 子域 → UNSUPPORTED_URL 只支持单个视频"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://live.douyin.com/123456")
+        err = exc_info.value
+        assert err.code == ErrorCode.UNSUPPORTED_URL
+        assert "单个视频" in err.message
+
+    def test_evil_douyin_domain_raises_unsupported_url(self) -> None:
+        """Scenario: 仿冒抖音域名 - evil-douyin.com → UNSUPPORTED_URL（不是 NOT_SUPPORTED_YET）"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://evil-douyin.com/video/123")
+        assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
+
+    def test_douyin_subdomain_attack(self) -> None:
+        """Scenario: 仿冒抖音域名 - douyin.com.evil.example → UNSUPPORTED_URL"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://douyin.com.evil.example/video/1")
+        assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
+
+    def test_douyin_note_url_normalized(self) -> None:
+        """抖音 /note/<id> 路径规范化为 /video/<id>"""
+        result = parse_input("https://www.douyin.com/note/6961737553342991651")
+        assert result.platform == Platform.DOUYIN
+        assert result.url == "https://www.douyin.com/video/6961737553342991651"
+
+    def test_no_network_request_for_short_link(self) -> None:
+        """Scenario: 抖音分享文案 - 识别阶段不访问短链（parse_input 是纯函数）"""
+        # parse_input 是纯函数不发 HTTP 请求；短链在获取阶段才跟随跳转
+        result = parse_input("https://v.douyin.com/TestCode12/")
+        assert result.platform == Platform.DOUYIN
+        assert result.url == "https://v.douyin.com/TestCode12/"
+
+
 class TestUnsupportedKnownPlatforms:
-    def test_douyin_domain(self) -> None:
-        """Scenario: 已知但未支持的平台 - 抖音"""
-        with pytest.raises(VidLensError) as exc_info:
-            parse_input("https://douyin.com/video/123456")
-        assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
-        assert "抖音" in exc_info.value.message
-        assert "后续版本" in exc_info.value.message
-
-    def test_v_douyin(self) -> None:
-        """v.douyin.com"""
-        with pytest.raises(VidLensError) as exc_info:
-            parse_input("https://v.douyin.com/abc123/")
-        assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
-        assert "抖音" in exc_info.value.message
-
     def test_bilibili(self) -> None:
         """B 站"""
         with pytest.raises(VidLensError) as exc_info:
@@ -194,12 +249,11 @@ class TestUnsupportedKnownPlatforms:
         assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
 
     # Issue 1: 子域名匹配
-    def test_www_douyin_subdomain(self) -> None:
-        """Issue 1: www.douyin.com 应匹配抖音（子域名覆盖）"""
-        with pytest.raises(VidLensError) as exc_info:
-            parse_input("https://www.douyin.com/video/7301234567890")
-        assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
-        assert "抖音" in exc_info.value.message
+    def test_www_douyin_subdomain_now_supported(self) -> None:
+        """Issue 1: www.douyin.com 现在已受支持（task 2.2 后不再返回 NOT_SUPPORTED_YET）"""
+        result = parse_input("https://www.douyin.com/video/7301234567890")
+        assert result.platform == Platform.DOUYIN
+        assert result.url == "https://www.douyin.com/video/7301234567890"
 
     def test_m_bilibili_subdomain(self) -> None:
         """Issue 1: m.bilibili.com 应匹配 B 站（子域名覆盖）"""
@@ -223,7 +277,7 @@ class TestUnsupportedKnownPlatforms:
         assert "微信视频号" in exc_info.value.message
 
     def test_evil_douyin_not_matched(self) -> None:
-        """Issue 1: evil-douyin.com 不属于抖音（后缀匹配精确到 .douyin.com）"""
+        """Issue 1: evil-douyin.com 不属于抖音（后缀匹配精确到 .douyin.com）→ UNSUPPORTED_URL"""
         with pytest.raises(VidLensError) as exc_info:
             parse_input("https://evil-douyin.com/video/123")
         assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
@@ -233,6 +287,7 @@ class TestUnsupportedKnownPlatforms:
         with pytest.raises(VidLensError) as exc_info:
             parse_input("https://douyin.com.evil.com/video/123")
         assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
+        # 不应匹配到 douyin 处理器（精确主机名匹配，evil.com 结尾不匹配）
 
 
 # ---------------------------------------------------------------------------
@@ -304,8 +359,15 @@ class TestMultipleUrls:
         )
         assert result.platform == Platform.YOUTUBE
 
+    def test_first_supported_platform_wins_over_later_unknown(self) -> None:
+        """抖音已受支持：抖音 URL 在前，返回 ResolvedLink（而非错误）"""
+        result = parse_input(
+            "https://www.douyin.com/video/6961737553342991651 https://example.com/v"
+        )
+        assert result.platform == Platform.DOUYIN
+
     def test_first_unsupported_platform_wins_over_later_unknown(self) -> None:
         """已知未支持平台 URL 在前，优先返回 PLATFORM_NOT_SUPPORTED_YET"""
         with pytest.raises(VidLensError) as exc_info:
-            parse_input("https://douyin.com/video/1 https://example.com/v")
+            parse_input("https://www.bilibili.com/video/BV1xx https://example.com/v")
         assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
