@@ -832,6 +832,32 @@ class TestDouyinIntegration:
         ie_types = [type(ie) for ie in fake_instances[0].registered_extractors]
         assert DouyinShareIE in ie_types, "DouyinShareIE 应被注册"
 
+    def test_douyin_download_registers_douyin_share_ie(self, tmp_path: Path) -> None:
+        """YtDlpSource.download 对抖音任务同样注册 DouyinShareIE，allowed_extractors == []"""
+        from vidlens.models import VideoMeta
+        from vidlens.sources.douyin_ie import DouyinShareIE
+
+        (tmp_path / "video.mp4").write_bytes(b"fake mp4")
+        fake_instances: list[FakeYDL] = []
+        opts_captured: list[dict[str, Any]] = []
+
+        def factory(opts: dict[str, Any]) -> FakeYDL:
+            opts_captured.append(opts)
+            fake = FakeYDL(info={})
+            fake.download = lambda urls: None  # type: ignore[method-assign]
+            fake_instances.append(fake)
+            return fake
+
+        source = YtDlpSource(settings=Settings(), ydl_factory=factory)
+        meta = VideoMeta(
+            url="https://www.douyin.com/video/6961737553342991651", platform=Platform.DOUYIN
+        )
+        source.download(meta, tmp_path, lambda f, m: None, CancelToken())
+
+        assert opts_captured and opts_captured[0]["allowed_extractors"] == []
+        ie_types = [type(ie) for ie in fake_instances[0].registered_extractors]
+        assert DouyinShareIE in ie_types
+
     def test_youtube_does_not_register_extra_extractors(self) -> None:
         """YouTube 任务不注册额外提取器"""
         fake_instances: list[FakeYDL] = []

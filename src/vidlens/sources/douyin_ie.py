@@ -42,9 +42,6 @@ _VIDEO_HOSTS: frozenset[str] = frozenset(
 # 跳转目标允许的主机基域
 _REDIRECT_HOSTS: frozenset[str] = frozenset({"douyin.com", "iesdouyin.com"})
 
-# 有效作品编号：纯数字
-_VIDEO_ID_RE = re.compile(r"^\d+$")
-
 
 class VidLensExtractorError(_ExtractorError):  # type: ignore[misc]
     """携带 VidLensError 的提取器异常。
@@ -248,7 +245,11 @@ class DouyinShareIE(_InfoExtractor):  # type: ignore[misc]
             note="正在跟随抖音短链",
             headers={"User-Agent": _UA},
         )
-        final_url: str = urlh.url
+        try:
+            final_url: str = urlh.url
+        finally:
+            # 只需要跳转后的地址，不读取响应内容；立即释放连接
+            urlh.close()
 
         # 校验最终主机
         parts = urlsplit(final_url)

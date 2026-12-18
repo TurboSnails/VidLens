@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -159,6 +159,28 @@ class TestParseSharePage:
             parse_share_page(html, _SAMPLE_VIDEO_ID)
         assert exc_info.value.code == ErrorCode.DOWNLOAD_FAILED
 
+    def test_note_page_key_fallback_parses_video(self) -> None:
+        """loaderData 只有 note_(id)/page 键时仍能解析视频作品"""
+        html = _make_router_data(page_key="note_(id)/page")
+        info = parse_share_page(html, _SAMPLE_VIDEO_ID)
+        assert info["id"] == _SAMPLE_VIDEO_ID
+        assert info["duration"] == pytest.approx(19.782)
+
+    def test_note_page_key_image_post_raises_no_video(self) -> None:
+        """note_(id)/page 下的图文作品 → NO_VIDEO"""
+        item_list = [
+            {
+                "aweme_id": _SAMPLE_VIDEO_ID,
+                "desc": "图文作品",
+                "images": [{"url_list": ["https://example.com/img.jpg"]}],
+                "video": {},
+            }
+        ]
+        html = _make_router_data(item_list=item_list, page_key="note_(id)/page")
+        with pytest.raises(VidLensError) as exc_info:
+            parse_share_page(html, _SAMPLE_VIDEO_ID)
+        assert exc_info.value.code == ErrorCode.NO_VIDEO
+
     def test_image_post_raises_no_video(self) -> None:
         """Scenario: 图文作品 - images 非空 → NO_VIDEO"""
         item_list = [
@@ -284,10 +306,17 @@ class TestParseSharePage:
 
 
 class FakeResponse:
-    """模拟 urllib 响应对象（只需 .url 属性）。"""
+    """模拟 urllib 响应对象（.url 属性与 close()）。"""
+
+    instances: ClassVar[list[FakeResponse]] = []
 
     def __init__(self, final_url: str) -> None:
         self.url = final_url
+        self.closed = False
+        FakeResponse.instances.append(self)
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def _make_ie_with_mocks(
@@ -409,3 +438,21 @@ class TestDouyinShareIE:
 
         info = ie._real_extract("https://v.douyin.com/AbCd1234/")
         assert info["id"] == _SAMPLE_VIDEO_ID
+
+
+class TestShortLinkResponseClosed:
+    def test_response_closed_after_success(self) -> None:
+        """短链跳转响应在取出最终地址后被关闭"""
+        FakeResponse.instances.clear()
+        redirect_url = f"https://www.iesdouyin.com/share/video/{_SAMPLE_VIDEO_ID}/"
+        ie = _make_ie_with_mocks(redirect_url=redirect_url, html_content=_make_router_data())
+        ie._real_extract("https://v.douyin.com/AbCd1234/")
+        assert FakeResponse.instances and all(r.closed for r in FakeResponse.instances)
+
+    def test_response_closed_when_redirect_rejected(self) -> None:
+        """跳转目标被拒时响应同样被关闭"""
+        FakeResponse.instances.clear()
+        ie = _make_ie_with_mocks(redirect_url="https://evil.example/share/video/1/")
+        with pytest.raises(VidLensExtractorError):
+            ie._real_extract("https://v.douyin.com/AbCd1234/")
+        assert FakeResponse.instances and all(r.closed for r in FakeResponse.instances)
