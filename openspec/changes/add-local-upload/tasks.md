@@ -18,4 +18,4 @@
 
 - [x] 4.1 [infra] 门禁：ruff、format、mypy strict、pytest、node --check；CI 通过。
 - [x] 4.2 [web] 浏览器验收：拖放真实视频跑到分析阶段（有凭据时跑完）、上传 mp3 被拒、上传中取消、文档头部显示来源文件；截图存 `evidence/`。
-- [ ] 4.3 [infra] 独立 Reviewer（≠ Implementer）按 Standards 与 Spec 两轴审查，问题修复后复审；`verification.md`；README 补上传说明。
+- [x] 4.3 [infra] 独立 Reviewer（≠ Implementer）按 Standards 与 Spec 两轴审查，问题修复后复审；`verification.md`；README 补上传说明。
