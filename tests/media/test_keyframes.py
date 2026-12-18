@@ -383,6 +383,116 @@ class TestFfmpegFrameExtractorIntegration:
 
 
 @pytest.mark.skipif(not _has_ffmpeg(), reason="需要 ffmpeg/ffprobe")
+class TestGrabFrameScaling:
+    """grab_frame 长边缩放行为：竖版视频、横版视频、小图不放大。"""
+
+    def test_portrait_video_long_side_capped(self, tmp_path: Path) -> None:
+        """数量上限与时间戳：1080x1920 竖版视频截图长边不超过 1280，宽高比保持。"""
+        video = tmp_path / "portrait.mp4"
+        # 生成 1080x1920 竖版视频（2 秒）
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=gray:size=1080x1920:duration=2:rate=5",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                str(video),
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+        from PIL import Image
+
+        from vidlens.media.ffmpeg import grab_frame
+
+        out = tmp_path / "frame.jpg"
+        grab_frame(video, 0.5, out)
+
+        assert out.exists(), "截图文件应存在"
+        img = Image.open(out)
+        w, h = img.size
+        assert max(w, h) <= 1280, f"竖版视频长边应 ≤1280，实际 {w}x{h}"
+        # 宽高比检查：1080/1920 = 0.5625，允许 ±1 像素误差
+        expected_ratio = 1080 / 1920
+        actual_ratio = w / h
+        assert abs(actual_ratio - expected_ratio) < 0.02, (
+            f"宽高比偏差过大：期望 {expected_ratio:.3f}，实际 {actual_ratio:.3f}"
+        )
+
+    def test_landscape_video_long_side_capped(self, tmp_path: Path) -> None:
+        """数量上限与时间戳：1920x1080 横版视频截图长边不超过 1280。"""
+        video = tmp_path / "landscape.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:size=1920x1080:duration=2:rate=5",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                str(video),
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+        from PIL import Image
+
+        from vidlens.media.ffmpeg import grab_frame
+
+        out = tmp_path / "frame.jpg"
+        grab_frame(video, 0.5, out)
+
+        img = Image.open(out)
+        w, h = img.size
+        assert max(w, h) <= 1280, f"横版视频长边应 ≤1280，实际 {w}x{h}"
+
+    def test_small_image_not_upscaled(self, tmp_path: Path) -> None:
+        """数量上限与时间戳：640x360 小图截帧后尺寸不放大。"""
+        video = tmp_path / "small.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=green:size=640x360:duration=2:rate=5",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                str(video),
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+        from PIL import Image
+
+        from vidlens.media.ffmpeg import grab_frame
+
+        out = tmp_path / "frame.jpg"
+        grab_frame(video, 0.5, out)
+
+        img = Image.open(out)
+        w, h = img.size
+        assert w <= 640, f"宽度不应放大：{w} > 640"
+        assert h <= 360, f"高度不应放大：{h} > 360"
+
+
+@pytest.mark.skipif(not _has_ffmpeg(), reason="需要 ffmpeg/ffprobe")
 class TestHasAudioIntegration:
     """has_audio 集成测试。"""
 

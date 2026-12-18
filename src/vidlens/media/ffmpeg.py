@@ -146,9 +146,15 @@ def detect_scenes(path: Path, threshold: float) -> list[float]:
 
 
 def grab_frame(path: Path, t: float, out_path: Path, max_edge: int = 1280) -> None:
-    """在时刻 t（秒）截一帧 JPEG，长边不超过 max_edge，不放大小图。"""
-    # 只在原始宽度超过 max_edge 时缩放；否则保持原始尺寸
-    scale_expr = f"scale='if(gt(iw,{max_edge}),{max_edge},iw)':'if(gt(iw,{max_edge}),-2,ih)'"
+    """在时刻 t（秒）截一帧 JPEG，长边不超过 max_edge，不放大小图。
+
+    按长边判断缩放，横版（iw≥ih）限制宽度，竖版（ih>iw）限制高度。
+    长边已不超过 max_edge 时保持原始尺寸（不放大）。
+    """
+    # gte(iw,ih) → 横版：宽为长边；否则 → 竖版：高为长边
+    scale_expr = (
+        f"scale=w='if(gte(iw,ih),min(iw,{max_edge}),-2)':h='if(gte(iw,ih),-2,min(ih,{max_edge}))'"
+    )
     _run(
         [
             "ffmpeg",
