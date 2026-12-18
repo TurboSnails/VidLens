@@ -28,6 +28,7 @@ from vidlens.stages import ReportExporter
 _STATIC_DIR = Path(__file__).parent.parent / "web" / "static"
 
 _MB = 1024 * 1024
+_WRITE_BATCH = 4 * _MB
 
 # 错误码 → HTTP 状态码
 _CODE_STATUS: dict[str, int] = {
@@ -294,17 +295,26 @@ def create_app(
         await run_in_threadpool(_open_part)
 
         try:
-            with part_path.open("wb") as fout:
+            fout = await run_in_threadpool(part_path.open, "wb")
+            try:
+                # 攒到 _WRITE_BATCH 字节再交给线程池写盘，避免阻塞事件循环（design D8）
+                buffer = bytearray()
                 try:
                     async for chunk in request.stream():
                         received += len(chunk)
                         if received > max_bytes:
                             aborted = True
                             break
-                        # write是阻塞操作，每块写入很快（写 OS 缓冲）
-                        fout.write(chunk)
+                        buffer += chunk
+                        if len(buffer) >= _WRITE_BATCH:
+                            await run_in_threadpool(fout.write, bytes(buffer))
+                            buffer.clear()
                 except ClientDisconnect:
                     aborted = True
+                if buffer and not aborted:
+                    await run_in_threadpool(fout.write, bytes(buffer))
+            finally:
+                await run_in_threadpool(fout.close)
         except Exception:
             part_path.unlink(missing_ok=True)
             raise

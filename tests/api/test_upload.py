@@ -345,3 +345,59 @@ def test_health_has_upload_fields(client: TestClient) -> None:
     assert "upload_extensions" in data
     assert isinstance(data["upload_extensions"], list)
     assert "mp4" in data["upload_extensions"]
+
+
+# ── 分批写盘与中断清理 ───────────────────────────────────────────────────────
+
+
+def test_upload_multi_batch_content_intact(settings: Settings, store: JobStore) -> None:
+    """超过写盘批量（4 MB）的上传按字节原样落盘到任务目录。"""
+    payload = bytes(range(256)) * (9 * _MB // 256) + b"tail-bytes"
+    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_video", _probe_ok):
+        resp = c.post("/api/uploads", content=payload, headers={"X-Filename": "big.mp4"})
+    assert resp.status_code == 201
+    job_id = resp.json()["id"]
+    saved = list((settings.jobs_dir / job_id / "upload").glob("source.*"))
+    assert len(saved) == 1
+    assert saved[0].read_bytes() == payload
+    assert list(settings.uploads_dir.glob("*.part")) == []
+
+
+def test_upload_client_disconnect_leaves_no_part(settings: Settings, store: JobStore) -> None:
+    """Scenario: 中断后无残留 —— 客户端中途断开，暂存的 .part 被删除。"""
+    import asyncio
+
+    app = _make_client(settings, store).app
+    messages: list[dict[str, object]] = [
+        {"type": "http.request", "body": b"x" * (5 * _MB), "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    sent: list[dict[str, object]] = []
+
+    async def receive() -> dict[str, object]:
+        return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+    async def send(message: dict[str, object]) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/uploads",
+        "raw_path": b"/api/uploads",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"host", b"testserver"), (b"x-filename", b"cut.mp4")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }
+    with patch("vidlens.api.app.probe_video", _probe_ok):
+        asyncio.run(app(scope, receive, send))  # type: ignore[arg-type]
+
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    assert start["status"] == 400
+    assert list(settings.uploads_dir.glob("*.part")) == []
+    assert store.list() == []
