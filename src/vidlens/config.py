@@ -29,6 +29,8 @@ class Settings(BaseModel):
     effort: str = "medium"
     cookies_from_browser: str | None = None
     max_upload_mb: int = 2048
+    # 纯音频的时长上限（秒）；视频沿用 max_duration_s
+    max_audio_duration_s: int = 7200
 
     @property
     def jobs_dir(self) -> Path:
@@ -54,6 +56,7 @@ class Settings(BaseModel):
             "VIDLENS_EFFORT": ("effort", str),
             "VIDLENS_COOKIES_FROM_BROWSER": ("cookies_from_browser", str),
             "VIDLENS_MAX_UPLOAD_MB": ("max_upload_mb", int),
+            "VIDLENS_MAX_AUDIO_DURATION": ("max_audio_duration_s", int),
         }
         for key, (field, convert) in mapping.items():
             raw = env.get(key)

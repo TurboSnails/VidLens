@@ -10,7 +10,7 @@ const ERROR_MESSAGES = {
   PLATFORM_NOT_SUPPORTED_YET: "该平台暂不支持，敬请期待",
   NOT_FOUND: "任务不存在",
   INVALID_STATE: "当前状态不允许此操作",
-  UNSUPPORTED_FILE: "不支持该文件格式，请上传视频文件",
+  UNSUPPORTED_FILE: "不支持该文件格式，请上传视频或音频文件",
   FILE_TOO_LARGE: "文件超出大小限制",
   INSUFFICIENT_STORAGE: "服务器磁盘空间不足，请稍后再试",
   VIDEO_TOO_LONG: "视频时长超出限制",
@@ -124,7 +124,7 @@ function updateUploadHint() {
   if (exts && exts.length > 0) {
     text = "支持 " + exts.join("、") + " 格式";
   } else {
-    text = "支持 mp4、mov、mkv 等格式";
+    text = "支持 mp4、mov、mp3、m4a 等视频和音频格式";
   }
   if (mb) {
     text += "，最大 " + mb + " MB";
@@ -173,7 +173,8 @@ function buildJobCard(job) {
 
   const meta = document.createElement("div");
   meta.className = "job-meta";
-  const platform = PLATFORM_NAMES[job.platform] || job.platform;
+  let platform = PLATFORM_NAMES[job.platform] || job.platform;
+  if (job.meta?.audio_only) platform += "（音频）";
   const status = STATUS_NAMES[job.status] || job.status;
   const created = new Date(job.created_at).toLocaleString("zh-CN");
   meta.textContent = `${platform} · ${status}`;

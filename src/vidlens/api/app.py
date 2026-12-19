@@ -22,7 +22,7 @@ from vidlens.config import Settings
 from vidlens.errors import ErrorCode, VidLensError
 from vidlens.jobs.manager import JobManager
 from vidlens.models import JobStatus
-from vidlens.sources.local import UPLOAD_EXTENSIONS, probe_video, sanitize_display_name
+from vidlens.sources.local import UPLOAD_EXTENSIONS, probe_media, sanitize_display_name
 from vidlens.stages import ReportExporter
 
 _STATIC_DIR = Path(__file__).parent.parent / "web" / "static"
@@ -77,6 +77,7 @@ def _health_check(settings: Settings, home_dir: Path | None = None) -> dict[str,
         "whisper_model": settings.whisper_model,
         "max_upload_mb": settings.max_upload_mb,
         "upload_extensions": sorted(UPLOAD_EXTENSIONS),
+        "max_audio_duration_s": settings.max_audio_duration_s,
     }
 
 
@@ -226,7 +227,7 @@ def create_app(
     # ── 本地上传 ────────────────────────────────────────────────────────
     @app.post("/api/uploads", status_code=201)
     async def upload_video(request: Request) -> JSONResponse:
-        """接收原始字节流上传的视频文件，校验后创建任务。
+        """接收原始字节流上传的视频或音频文件，校验后创建任务。
 
         请求头：
           X-Filename: UTF-8 百分号编码的原始文件名
@@ -342,23 +343,28 @@ def create_app(
 
         # ── ffprobe 校验（线程池）──────────────────────────────────
         try:
-            probe_result = await run_in_threadpool(probe_video, part_path)
-            has_video, duration = probe_result
+            probe_result = await run_in_threadpool(probe_media, part_path)
+            duration = probe_result.duration_s
 
-            if not has_video:
+            # 类型以内容为准：有真实画面 → 视频；只有音轨（含封面图）→ 音频；都没有 → 拒绝
+            if not probe_result.has_video and not probe_result.has_audio:
                 await run_in_threadpool(part_path.unlink, True)
                 return _error_response(
                     ErrorCode.UNSUPPORTED_FILE,
-                    "无法识别为视频，请确认文件格式正确后重新上传",
+                    "无法识别为视频或音频，请确认文件格式正确后重新上传",
                 )
 
-            if duration is not None and duration > settings.max_duration_s:
+            if probe_result.has_video:
+                kind, max_s = "视频", settings.max_duration_s
+            else:
+                kind, max_s = "音频", settings.max_audio_duration_s
+            if duration is not None and duration > max_s:
                 await run_in_threadpool(part_path.unlink, True)
                 actual = format_timestamp(duration)
-                limit = format_timestamp(settings.max_duration_s)
+                limit = format_timestamp(max_s)
                 return _error_response(
                     ErrorCode.VIDEO_TOO_LONG,
-                    f"视频时长（{actual}）超过上限（{limit}），无法处理",
+                    f"{kind}时长（{actual}）超过上限（{limit}），无法处理",
                 )
 
             # ── 创建任务（线程池中执行文件移动）──────────────────

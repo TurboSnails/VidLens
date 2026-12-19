@@ -1,4 +1,4 @@
-"""本地上传视频文件的源适配层。
+"""本地上传视频 / 音频文件的源适配层。
 
 LocalFileSource 是兜底实现：正常情况下流水线不会调用它
 （upload 任务的 meta.json / media.json 由 JobManager.submit_upload 预写）。
@@ -13,6 +13,7 @@ import subprocess
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, VidLensError
@@ -27,19 +28,31 @@ from vidlens.models import (
 
 logger = logging.getLogger(__name__)
 
-# 允许上传的视频文件扩展名（不含点，小写）
-UPLOAD_EXTENSIONS: frozenset[str] = frozenset({"mp4", "mov", "m4v", "mkv", "webm", "avi"})
+# 允许上传的文件扩展名（不含点，小写）；类型最终以 ffprobe 读出的内容为准
+VIDEO_EXTENSIONS: frozenset[str] = frozenset({"mp4", "mov", "m4v", "mkv", "webm", "avi"})
+AUDIO_EXTENSIONS: frozenset[str] = frozenset({"mp3", "m4a", "wav", "aac", "flac", "ogg", "opus"})
+UPLOAD_EXTENSIONS: frozenset[str] = VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
 
-# ffprobe 注入类型：接受路径，返回 (has_video_stream, duration_seconds | None)
-FfprobeFn = Callable[[Path], tuple[bool, float | None]]
+
+class MediaProbe(NamedTuple):
+    """ffprobe 探测结果。has_video 不计专辑封面（attached_pic）。"""
+
+    has_video: bool
+    has_audio: bool
+    duration_s: float | None
 
 
-def probe_video(path: Path) -> tuple[bool, float | None]:
-    """用 ffprobe 探测文件是否含视频流并读出时长。
+_EMPTY_PROBE = MediaProbe(has_video=False, has_audio=False, duration_s=None)
 
-    返回 (has_video_stream, duration_seconds)。
-    任何错误都返回 (False, None)（ffprobe 不可用时也如此）。
-    单元测试通过 LocalFileSource(settings, ffprobe_fn=...) 注入假实现。
+# 探测函数注入类型（测试用）
+FfprobeFn = Callable[[Path], MediaProbe]
+
+
+def probe_media(path: Path) -> MediaProbe:
+    """用 ffprobe 探测文件是否含真实视频流、音频流，并读出时长。
+
+    专辑封面（disposition.attached_pic=1 的视频流）不算视频。
+    任何错误（ffprobe 不可用、超时、输出无法解析）都返回全假。
     """
     try:
         result = subprocess.run(
@@ -59,23 +72,29 @@ def probe_video(path: Path) -> tuple[bool, float | None]:
             check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
-        return (False, None)
+        return _EMPTY_PROBE
     if result.returncode != 0:
-        return (False, None)
+        return _EMPTY_PROBE
     try:
         data = json.loads(result.stdout)
-        streams = data.get("streams", [])
-        has_video = any(s.get("codec_type") == "video" for s in streams)
-        raw_duration = data.get("format", {}).get("duration")
+        if not isinstance(data, dict):
+            return _EMPTY_PROBE
+        streams = [s for s in data.get("streams") or [] if isinstance(s, dict)]
+        has_video = any(
+            s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")
+            for s in streams
+        )
+        has_audio = any(s.get("codec_type") == "audio" for s in streams)
+        raw_duration = (data.get("format") or {}).get("duration")
         duration: float | None = None
         if raw_duration is not None:
             try:
                 duration = float(raw_duration)
             except (ValueError, TypeError):
                 duration = None
-        return (has_video, duration)
-    except (json.JSONDecodeError, ValueError, TypeError):
-        return (False, None)
+        return MediaProbe(has_video=has_video, has_audio=has_audio, duration_s=duration)
+    except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
+        return _EMPTY_PROBE
 
 
 def sanitize_display_name(filename: str) -> str:
@@ -129,7 +148,7 @@ class LocalFileSource:
     正常流程：流水线因 meta.json / media.json 已预写而跳过 resolve / download 两阶段。
     异常流程（上传文件已被删）：download 抛出中文错误，提示用户重新上传。
 
-    ffprobe_fn 用于测试注入假 ffprobe；生产环境使用 probe_video。
+    ffprobe_fn 用于测试注入假 ffprobe；生产环境使用 probe_media。
     """
 
     def __init__(
@@ -138,7 +157,7 @@ class LocalFileSource:
         ffprobe_fn: FfprobeFn | None = None,
     ) -> None:
         self._settings = settings
-        self._ffprobe_fn = ffprobe_fn or probe_video
+        self._ffprobe_fn = ffprobe_fn or probe_media
 
     # ------------------------------------------------------------------
     # VideoSource 协议

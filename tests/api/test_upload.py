@@ -18,7 +18,7 @@ Spec 场景覆盖（local-upload spec.md、analysis-jobs spec.md）：
 from __future__ import annotations
 
 import sys
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -41,6 +41,7 @@ from vidlens.errors import ErrorCode
 from vidlens.jobs.manager import JobManager
 from vidlens.jobs.pipeline import Pipeline
 from vidlens.jobs.store import JobStore
+from vidlens.sources.local import MediaProbe
 
 _MB = 1024 * 1024
 
@@ -106,19 +107,26 @@ def client(settings: Settings, store: JobStore) -> Generator[TestClient, None, N
         yield c
 
 
-# ── 假 probe_video ────────────────────────────────────────────────────────
+# ── 假 probe_media ────────────────────────────────────────────────────────
 
 
-def _probe_ok(path: Path) -> tuple[bool, float | None]:
-    return (True, 60.0)
+def _probe_ok(path: Path) -> MediaProbe:
+    return MediaProbe(has_video=True, has_audio=True, duration_s=60.0)
 
 
-def _probe_no_video(path: Path) -> tuple[bool, float | None]:
-    return (False, None)
+def _probe_no_video(path: Path) -> MediaProbe:
+    return MediaProbe(has_video=False, has_audio=False, duration_s=None)
 
 
-def _probe_too_long(path: Path) -> tuple[bool, float | None]:
-    return (True, 9999.0)
+def _probe_too_long(path: Path) -> MediaProbe:
+    return MediaProbe(has_video=True, has_audio=True, duration_s=9999.0)
+
+
+def _probe_audio(seconds: float | None) -> Callable[[Path], MediaProbe]:
+    def _probe(path: Path) -> MediaProbe:
+        return MediaProbe(has_video=False, has_audio=True, duration_s=seconds)
+
+    return _probe
 
 
 # ── 成功上传 ────────────────────────────────────────────────────────────────
@@ -126,7 +134,7 @@ def _probe_too_long(path: Path) -> tuple[bool, float | None]:
 
 def test_upload_success_201(settings: Settings, store: JobStore) -> None:
     """Scenario: 上传 mp4 成功 → 201 + platform=local"""
-    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_video", _probe_ok):
+    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_ok):
         resp = c.post(
             "/api/uploads",
             content=b"fake video content",
@@ -143,7 +151,7 @@ def test_upload_success_201(settings: Settings, store: JobStore) -> None:
 
 def test_upload_success_display_name(settings: Settings, store: JobStore) -> None:
     """上传成功后 job.input = 显示文件名"""
-    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_video", _probe_ok):
+    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_ok):
         resp = c.post(
             "/api/uploads",
             content=b"fake video",
@@ -169,13 +177,14 @@ def test_upload_missing_filename(client: TestClient) -> None:
 # ── 扩展名不支持 ─────────────────────────────────────────────────────────────
 
 
-def test_upload_unsupported_extension(client: TestClient) -> None:
-    """Scenario: 扩展名不支持 → 400 UNSUPPORTED_FILE"""
-    resp = client.post(
-        "/api/uploads",
-        content=b"audio data",
-        headers={"X-Filename": "meeting.mp3"},
-    )
+def test_upload_unsupported_extension(settings: Settings, store: JobStore) -> None:
+    """Scenario: 扩展名不支持 → 400 UNSUPPORTED_FILE（即使内容能被探测为视频，也先按扩展名拒绝）"""
+    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_ok):
+        resp = c.post(
+            "/api/uploads",
+            content=b"some data",
+            headers={"X-Filename": "notes.txt"},
+        )
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == ErrorCode.UNSUPPORTED_FILE
 
@@ -185,7 +194,7 @@ def test_upload_unsupported_extension(client: TestClient) -> None:
 
 def test_upload_fake_video(settings: Settings, store: JobStore) -> None:
     """Scenario: 伪装成视频的文件 → 400 UNSUPPORTED_FILE（ffprobe 探测失败）"""
-    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_video", _probe_no_video):
+    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_no_video):
         resp = c.post(
             "/api/uploads",
             content=b"this is not a video",
@@ -228,7 +237,7 @@ def test_upload_cumulative_size_exceeds_limit(settings: Settings, store: JobStor
 
     with (
         _make_client(tiny_settings, JobStore(tiny_settings.jobs_dir)) as c,
-        patch("vidlens.api.app.probe_video", _probe_ok),
+        patch("vidlens.api.app.probe_media", _probe_ok),
     ):
         resp = c.post(
             "/api/uploads",
@@ -246,7 +255,7 @@ def test_upload_cumulative_size_exceeds_limit(settings: Settings, store: JobStor
 
 def test_upload_video_too_long(settings: Settings, store: JobStore) -> None:
     """Scenario: 超过时长上限 → 400 VIDEO_TOO_LONG"""
-    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_video", _probe_too_long):
+    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_too_long):
         resp = c.post(
             "/api/uploads",
             content=b"fake video",
@@ -303,7 +312,7 @@ def test_upload_cross_origin_rejected(settings: Settings, store: JobStore) -> No
 
 def test_upload_path_traversal_safe(settings: Settings, store: JobStore) -> None:
     """Scenario: 文件名含路径 → 显示名只保留最后一段，数据目录外无文件"""
-    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_video", _probe_ok):
+    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_ok):
         resp = c.post(
             "/api/uploads",
             content=b"fake video content",
@@ -323,7 +332,7 @@ def test_upload_path_traversal_safe(settings: Settings, store: JobStore) -> None
 
 
 def test_upload_empty_body(settings: Settings, store: JobStore) -> None:
-    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_video", _probe_ok):
+    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_ok):
         resp = c.post(
             "/api/uploads",
             content=b"",
@@ -353,7 +362,7 @@ def test_health_has_upload_fields(client: TestClient) -> None:
 def test_upload_multi_batch_content_intact(settings: Settings, store: JobStore) -> None:
     """超过写盘批量（4 MB）的上传按字节原样落盘到任务目录。"""
     payload = bytes(range(256)) * (9 * _MB // 256) + b"tail-bytes"
-    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_video", _probe_ok):
+    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_ok):
         resp = c.post("/api/uploads", content=payload, headers={"X-Filename": "big.mp4"})
     assert resp.status_code == 201
     job_id = resp.json()["id"]
@@ -405,7 +414,7 @@ def test_upload_client_disconnect_leaves_no_part(settings: Settings, store: JobS
         {"type": "http.request", "body": b"x" * (5 * _MB), "more_body": True},
         {"type": "http.disconnect"},
     ]
-    with patch("vidlens.api.app.probe_video", _probe_ok):
+    with patch("vidlens.api.app.probe_media", _probe_ok):
         status = _asgi_post(app, [(b"x-filename", b"cut.mp4")], messages)
 
     assert status == 400
@@ -438,3 +447,99 @@ def test_upload_filename_without_extension(client: TestClient) -> None:
     body = resp.json()["error"]
     assert body["code"] == ErrorCode.UNSUPPORTED_FILE
     assert "扩展名" in body["message"]
+
+
+# ── add-audio-upload ────────────────────────────────────────────────────────
+
+
+def _post(c: TestClient, name: str, body: bytes = b"fake media") -> object:
+    from urllib.parse import quote
+
+    return c.post("/api/uploads", content=body, headers={"X-Filename": quote(name)})
+
+
+def test_upload_audio_success(settings: Settings, store: JobStore) -> None:
+    """Scenario: 上传 mp3 成功 → 201，本地文件、标题去扩展名、标记纯音频"""
+    with (
+        _make_client(settings, store) as c,
+        patch("vidlens.api.app.probe_media", _probe_audio(3000.0)),
+    ):
+        resp = _post(c, "播客第 12 期.mp3")
+    assert resp.status_code == 201  # type: ignore[attr-defined]
+    data = resp.json()  # type: ignore[attr-defined]
+    assert data["platform"] == "local"
+    assert data["meta"]["title"] == "播客第 12 期"
+    assert data["meta"]["audio_only"] is True
+    assert data["meta"]["duration_s"] == 3000.0
+
+
+def test_upload_video_not_audio_only(settings: Settings, store: JobStore) -> None:
+    """Scenario: 视频文件不受影响 → audio_only 为假"""
+    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_ok):
+        resp = _post(c, "产品演示.mp4")
+    assert resp.status_code == 201  # type: ignore[attr-defined]
+    assert resp.json()["meta"]["audio_only"] is False  # type: ignore[attr-defined]
+
+
+def test_upload_audio_only_mp4_treated_as_audio(settings: Settings, store: JobStore) -> None:
+    """Scenario: 只有音轨的视频容器 → 按音频处理，适用音频上限（90 分钟可上传）"""
+    with (
+        _make_client(settings, store) as c,
+        patch("vidlens.api.app.probe_media", _probe_audio(5400.0)),
+    ):
+        resp = _post(c, "录屏只有声音.mp4")
+    assert resp.status_code == 201  # type: ignore[attr-defined]
+    assert resp.json()["meta"]["audio_only"] is True  # type: ignore[attr-defined]
+
+
+def test_upload_long_audio_allowed(settings: Settings, store: JobStore) -> None:
+    """Scenario: 长音频不受视频上限限制（90 分钟音频，视频上限 30 分钟）"""
+    with (
+        _make_client(settings, store) as c,
+        patch("vidlens.api.app.probe_media", _probe_audio(5400.0)),
+    ):
+        resp = _post(c, "会议录音.m4a")
+    assert resp.status_code == 201  # type: ignore[attr-defined]
+
+
+def test_upload_audio_too_long(settings: Settings, store: JobStore) -> None:
+    """Scenario: 音频超过时长上限 → 400 VIDEO_TOO_LONG，说明写明音频时长，不建任务"""
+    with (
+        _make_client(settings, store) as c,
+        patch("vidlens.api.app.probe_media", _probe_audio(9000.0)),
+    ):
+        resp = _post(c, "长播客.mp3")
+    assert resp.status_code == 400  # type: ignore[attr-defined]
+    body = resp.json()["error"]  # type: ignore[attr-defined]
+    assert body["code"] == ErrorCode.VIDEO_TOO_LONG
+    assert body["message"] == "音频时长（2:30:00）超过上限（2:00:00），无法处理"
+    assert list(settings.uploads_dir.glob("*.part")) == []
+    assert not any(settings.jobs_dir.iterdir())
+
+
+def test_upload_fake_audio(settings: Settings, store: JobStore) -> None:
+    """Scenario: 伪装成音频的文件 → 400 UNSUPPORTED_FILE，删除已接收数据，不建任务"""
+    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_no_video):
+        resp = _post(c, "fake.mp3", b"this is not audio")
+    assert resp.status_code == 400  # type: ignore[attr-defined]
+    body = resp.json()["error"]  # type: ignore[attr-defined]
+    assert body["code"] == ErrorCode.UNSUPPORTED_FILE
+    assert "视频或音频" in body["message"]
+    assert list(settings.uploads_dir.glob("*.part")) == []
+    assert not any(settings.jobs_dir.iterdir())
+
+
+def test_upload_docx_rejected_lists_audio_formats(client: TestClient) -> None:
+    """Scenario: 扩展名不支持 → 提示中包含视频与音频格式"""
+    resp = _post(client, "会议纪要.docx")
+    assert resp.status_code == 400  # type: ignore[attr-defined]
+    body = resp.json()["error"]  # type: ignore[attr-defined]
+    assert body["code"] == ErrorCode.UNSUPPORTED_FILE
+    assert "mp3" in body["message"] and "mp4" in body["message"]
+
+
+def test_health_lists_audio_upload_fields(client: TestClient) -> None:
+    data = client.get("/api/health").json()
+    assert "mp3" in data["upload_extensions"] and "mp4" in data["upload_extensions"]
+    assert data["upload_extensions"] == sorted(data["upload_extensions"])
+    assert data["max_audio_duration_s"] == 7200

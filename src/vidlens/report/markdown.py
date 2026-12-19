@@ -260,11 +260,13 @@ def render_markdown(
     referenced: set[str] = set()
 
     # ── 固定头部 ──────────────────────────────────────────────────
-    title = meta.title or "未命名视频"
+    title = meta.title or ("未命名音频" if meta.audio_only else "未命名视频")
     lines.append(f"# {title}")
     lines.append("")
 
     platform_name = PLATFORM_NAMES.get(meta.platform, str(meta.platform))
+    if meta.audio_only:
+        platform_name = f"{platform_name}（音频）"
     duration_str = format_timestamp(meta.duration_s) if meta.duration_s is not None else "未知"
     video_url = meta.url
     type_name = _VIDEO_TYPE_NAMES.get(analysis.video_type, str(analysis.video_type))

@@ -135,3 +135,23 @@ def test_bilibili_platform_contract() -> None:
     assert Platform("bilibili") is Platform.BILIBILI
     assert PLATFORM_NAMES[Platform.BILIBILI] == "B 站"
     assert Platform.BILIBILI in SUPPORTED_PLATFORMS
+
+
+# ── add-audio-upload 契约 ─────────────────────────────────────────────
+def test_audio_only_contract() -> None:
+    from vidlens.models import VideoMeta
+
+    meta = VideoMeta(url="local:a.mp3", platform=Platform.LOCAL)
+    assert meta.audio_only is False  # 老 meta.json 没有该字段时按视频处理
+    old = VideoMeta.model_validate_json('{"url": "local:a.mp4", "platform": "local"}')
+    assert old.audio_only is False
+    assert VideoMeta(url="local:a.mp3", platform=Platform.LOCAL, audio_only=True).audio_only
+
+
+def test_audio_duration_setting() -> None:
+    from vidlens.config import Settings
+
+    assert Settings().max_audio_duration_s == 7200
+    assert Settings().max_duration_s == 1800  # 视频上限不变
+    s = Settings.from_env({"VIDLENS_MAX_AUDIO_DURATION": "3600"})
+    assert s.max_audio_duration_s == 3600

@@ -11,7 +11,7 @@ VidLens 是一个跨平台的视频内容分析工具。输入视频链接，自
 ## ✨ 核心功能
 
 - 🔗 **多平台链接解析**：支持微信视频号、抖音、B 站、X、YouTube（可扩展小红书等）
-- 🎙️ **语音转文字**：自动提取视频音频并转写为文本
+- 🎙️ **语音转文字**：自动提取视频音频并转写为文本；也支持直接上传播客、会议录音等音频文件
 - 🖼️ **关键帧截图**：智能识别场景切换，截取有代表性的画面
 - 🧠 **内容分析与分类**：判断视频类型
   - **项目型**：产品演示、App 展示、技术实现等 → 输出功能拆解、页面结构、技术点
@@ -44,6 +44,7 @@ VidLens 是一个跨平台的视频内容分析工具。输入视频链接，自
 - 支持 **YouTube、X（Twitter）、抖音、B 站** 链接或分享文案；视频号、小红书会提示「暂不支持」
 - B 站支持 `BV`/`av` 视频链接和 App 分享的 `b23.tv` 短链；多 P 视频分析链接里 `?p=` 指定的那一 P，没有指定时分析第 1 P；番剧、课程、直播不支持
 - 支持**上传本地视频文件**（mp4、mov、m4v、mkv、webm、avi，默认最大 2 GB）：视频号、小红书等无法按链接下载的视频，先保存到本机再拖进网页即可
+- 支持**上传音频文件**（mp3、m4a、wav、aac、flac、ogg、opus，默认最长 2 小时）：跳过截图，只根据转写内容分析；音频里识别不到语音时直接提示，不调用模型
 - 有人工字幕时直接用字幕，否则用本地 faster-whisper 语音识别（中英文自动识别）
 - ffmpeg 场景切换截图 + 感知哈希去重，默认最多 20 张
 - Claude 多模态分析：判定项目型 / 内容型（含置信度），按类型输出结构化内容和建议
@@ -96,11 +97,12 @@ scripts/service/install-service.sh uninstall   # 卸载
 | `VIDLENS_EFFORT` | `medium` | 模型推理强度：`low` / `medium` / `high` |
 | `VIDLENS_WHISPER_MODEL` | `small` | faster-whisper 模型：`tiny` / `base` / `small` / `medium` … |
 | `VIDLENS_MAX_DURATION` | `1800` | 视频时长上限（秒） |
+| `VIDLENS_MAX_AUDIO_DURATION` | `7200` | 上传音频的时长上限（秒）；2 小时音频的转写在 Apple Silicon 上约需 20 分钟 |
 | `VIDLENS_MAX_FRAMES` | `20` | 截图数量上限 |
 | `VIDLENS_SCENE_THRESHOLD` | `0.3` | 场景切换灵敏度（越小截图越多） |
 | `VIDLENS_KEEP_VIDEO` | 关闭 | 设为 `1` 时处理完保留原视频 |
 | `VIDLENS_COOKIES_FROM_BROWSER` | 无 | 如 `chrome`：使用浏览器登录状态下载需要登录的视频 |
-| `VIDLENS_MAX_UPLOAD_MB` | `2048` | 上传视频文件的大小上限（MB） |
+| `VIDLENS_MAX_UPLOAD_MB` | `2048` | 上传视频或音频文件的大小上限（MB） |
 
 ## ❓ 常见问题
 

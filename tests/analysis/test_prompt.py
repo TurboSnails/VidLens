@@ -216,3 +216,41 @@ class TestBuildUserContent:
         )
         image_blocks = [b for b in content if b["type"] == "image"]
         assert len(image_blocks) == 0
+
+
+# ── add-audio-upload：纯音频分析 ──────────────────────────────────────────
+
+
+def _texts(content: list[dict[str, object]]) -> str:
+    return "\n".join(str(b["text"]) for b in content if b["type"] == "text")
+
+
+class TestAudioOnlyContent:
+    def _audio_meta(self) -> VideoMeta:
+        return VideoMeta(
+            url="local:播客第 12 期.mp3",
+            platform=Platform.LOCAL,
+            title="播客第 12 期",
+            duration_s=3000.0,
+            audio_only=True,
+        )
+
+    def test_audio_request(self, tmp_path: Path) -> None:
+        """Scenario: 构造音频分析请求 → 无图片、有纯音频说明与完整转写、要求 frame_ids 为空"""
+        content = build_user_content(self._audio_meta(), _make_transcript(120), [], tmp_path)
+        assert not [b for b in content if b["type"] == "image"]
+        text = _texts(content)
+        assert "纯音频" in text and "没有画面" in text
+        assert "## 音频信息" in text
+        assert "片段 1" in text and "片段 120" in text
+        assert "所有 frame_ids 必须为空数组" in text
+        assert "请仅依据画面" not in text
+
+    def test_video_request_unchanged(self, tmp_path: Path) -> None:
+        """回归：视频任务（audio_only 默认假）的请求文本不变"""
+        content = build_user_content(_make_meta(), _make_transcript(2), [], tmp_path)
+        text = _texts(content)
+        assert "请分析以下视频内容，根据截图和转写文本填写结构化分析报告。" in text
+        assert "## 视频信息" in text
+        assert "## 视频截图\n本次没有提供截图。" in text
+        assert "纯音频" not in text

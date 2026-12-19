@@ -18,6 +18,7 @@ from vidlens.models import (
     JobStatus,
     VideoMeta,
 )
+from vidlens.sources.local import MediaProbe
 from vidlens.stages import LinkParser
 
 from .pipeline import Pipeline
@@ -101,13 +102,14 @@ class JobManager:
         self,
         display_name: str,
         staged_path: Path,
-        probe_result: tuple[bool, float | None],
+        probe_result: MediaProbe,
     ) -> Job:
         """从已暂存的上传文件创建任务并入队。
 
         1. 在 JobStore 中新建 LOCAL 平台任务。
         2. 把暂存文件移入 jobs/<id>/upload/source.<ext>。
-        3. 预写 meta.json（title=去扩展名的显示名、duration、platform=local）。
+        3. 预写 meta.json（title=去扩展名的显示名、duration、platform=local、
+           audio_only=没有真实画面）。
         4. 预写 media.json（video_path=绝对路径）。
         5. 更新 job.meta（让列表立即显示标题）并入队。
 
@@ -130,14 +132,15 @@ class JobManager:
             shutil.move(staged_path, dest_path)
 
             # 预写 meta.json
-            _, duration = probe_result
             title = Path(display_name).stem or display_name
             meta = VideoMeta(
                 url=f"local:{display_name}",
                 platform=Platform.LOCAL,
                 title=title,
                 uploader=None,
-                duration_s=duration,
+                duration_s=probe_result.duration_s,
+                # 没有真实画面（纯音频或只有封面图）→ 按音频处理
+                audio_only=not probe_result.has_video,
             )
             (job_dir / "meta.json").write_text(meta.model_dump_json(indent=2), encoding="utf-8")
 
