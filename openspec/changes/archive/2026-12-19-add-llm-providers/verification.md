@@ -1,6 +1,6 @@
 # 验证报告（阶段 ⑥）
 
-**Change**：`add-llm-providers`  **模式**：标准  **分支**：`feat/add-llm-providers`（尚未推送）  **Verifier**：Orchestrator 本机门禁 + 真实 Codex 调用 + 浏览器验收；独立 Reviewer（sonnet，非 Implementer）  **日期**：2026-12-19
+**Change**：`add-llm-providers`  **模式**：标准  **分支**：`feat/add-llm-providers`（PR #22，合并为 `b67870f`）  **Verifier**：Orchestrator 本机门禁 + 真实 Codex 调用 + 浏览器验收；独立 Reviewer（sonnet，非 Implementer）  **日期**：2026-12-19
 
 ## 门禁结果
 
@@ -8,10 +8,10 @@
 | --- | --- | --- |
 | lint + 格式 | 通过 | `uv run ruff check .`：All checks passed；`ruff format --check`：159 files already formatted |
 | 类型（mypy strict） | 通过 | no issues found in 42 source files |
-| 单元 / 集成测试 | 通过 | `uv run pytest -q`：598 passed, 6 deselected（新增 Codex、Gemini、schema、任务路由、API 测试；Codex 与 Gemini 都用替身，不联网） |
+| 单元 / 集成测试 | 通过 | `uv run pytest -q`：598 passed, 6 deselected（rebase 到含 add-audio-upload 的 main 并解决冲突后为 628 passed）（新增 Codex、Gemini、schema、任务路由、API 测试；Codex 与 Gemini 都用替身，不联网） |
 | 前端语法 | 通过 | `node --check src/vidlens/web/static/app.js` |
 | OpenSpec | 通过 | `openspec validate add-llm-providers --strict`：valid |
-| CI | 待推送后补 | 任务 3.3 |
+| CI | 通过 | PR #22 `8c5404d`：`ci` 两次（push 50504216155 / pull_request 50504239542）均 `check (ubuntu-latest)`、`check (macos-latest)` success；`canary` 50504239655 ubuntu、macOS success |
 
 ## 真实调用（本机 codex-cli 0.177.4，ChatGPT 登录）
 
@@ -64,9 +64,9 @@
 1. Gemini 只有替身测试，本机没有 key，未做真实调用，中文与看图质量也还没实测。用户配置 `GEMINI_API_KEY` 后，需要补一次真实对比。
 2. Codex 的额度与速度取决于用户的 ChatGPT 套餐。`codex exec` 的事件格式与错误文案可能随版本变化，未识别的失败按 `LLM_ERROR` 处理，并附上原文。
 3. `localStorage` 记住选择的逻辑没有自动化测试，只经浏览器人工验证。
-4. 本改动与尚未合并的 `add-audio-upload` 都修改了 `config.py`、`api/app.py`、`jobs/manager.py`、README 和网页文件，合并第二个时需要解决冲突。
+4. 与 `add-audio-upload` 的冲突（`config.py`、`api/app.py`、`jobs/manager.py`、契约测试）已在 rebase 时解决，两边改动都保留；音频任务的提示词经 `to_prompt_parts` 同样用于 Codex 和 Gemini。
 
 ## 结论
 
 - [x] 本机门禁、真实 Codex 调用、浏览器验收、独立审查与复审均通过
-- [ ] CI（推送后补）
+- [x] CI 通过，可进入 ⑦
