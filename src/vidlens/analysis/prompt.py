@@ -93,14 +93,15 @@ def build_user_content(
     from vidlens.models import PLATFORM_NAMES
 
     blocks: list[dict[str, object]] = []
+    audio_only = meta.audio_only
 
     # 1. 任务说明
-    blocks.append(
-        {
-            "type": "text",
-            "text": "请分析以下视频内容，根据截图和转写文本填写结构化分析报告。",
-        }
+    intro = (
+        "请分析以下音频内容（纯音频，没有画面），根据转写文本填写结构化分析报告。"
+        if audio_only
+        else "请分析以下视频内容，根据截图和转写文本填写结构化分析报告。"
     )
+    blocks.append({"type": "text", "text": intro})
 
     # 2. 视频元数据
     platform_name = PLATFORM_NAMES.get(meta.platform, meta.platform)
@@ -114,13 +115,15 @@ def build_user_content(
     else:
         source_line = f"- **链接**：{meta.url}"
     meta_lines = [
-        "## 视频信息",
+        "## 音频信息" if audio_only else "## 视频信息",
         f"- **标题**：{meta.title or '（无标题）'}",
         f"- **作者**：{meta.uploader or '（未知）'}",
         f"- **平台**：{platform_name}",
         f"- **时长**：{duration_str}",
         source_line,
     ]
+    if audio_only:
+        meta_lines.append("- **媒体**：纯音频（没有画面）")
     blocks.append({"type": "text", "text": "\n".join(meta_lines)})
 
     # 3. 截图块（每张截图前一个文本标注，后接图片）
@@ -146,10 +149,12 @@ def build_user_content(
                     },
                 }
             )
+    elif audio_only:
+        blocks.append({"type": "text", "text": "## 截图\n这是一段纯音频，没有截图。"})
     else:
         blocks.append({"type": "text", "text": "## 视频截图\n本次没有提供截图。"})
 
-    # 4. 带时间戳转写
+    # 4. 带时间戳转写（纯音频在流水线中已保证有语音片段）
     transcript_text = _build_transcript_text(transcript)
     source_label = _transcript_source_label(transcript)
     blocks.append(
@@ -160,18 +165,22 @@ def build_user_content(
     )
 
     # 5. 输出要求
-    frame_id_list = "、".join(f.id for f in frames) if frames else "（无截图）"
-    blocks.append(
-        {
-            "type": "text",
-            "text": (
-                f"## 输出要求\n"
-                f"本次提供的截图编号：{frame_id_list}\n"
-                "请严格按照 JSON schema 填写。所有文字用简体中文。\n"
-                "frame_ids 字段只能使用上方列出的截图编号，timestamp_s 用秒数。"
-            ),
-        }
-    )
+    if audio_only:
+        requirements = (
+            "## 输出要求\n"
+            "本次没有截图：所有 frame_ids 必须为空数组。\n"
+            "请严格按照 JSON schema 填写。所有文字用简体中文。\n"
+            "timestamp_s 用秒数。"
+        )
+    else:
+        frame_id_list = "、".join(f.id for f in frames) if frames else "（无截图）"
+        requirements = (
+            f"## 输出要求\n"
+            f"本次提供的截图编号：{frame_id_list}\n"
+            "请严格按照 JSON schema 填写。所有文字用简体中文。\n"
+            "frame_ids 字段只能使用上方列出的截图编号，timestamp_s 用秒数。"
+        )
+    blocks.append({"type": "text", "text": requirements})
 
     return blocks
 

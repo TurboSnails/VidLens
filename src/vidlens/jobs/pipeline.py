@@ -173,7 +173,12 @@ class Pipeline:
                 started_at=datetime.now(UTC)
             )
             store.save(job)
-            set_progress(40, JobStage.TRANSCRIBING, "开始转写与截帧…")
+            audio_only = meta.audio_only
+            set_progress(
+                40,
+                JobStage.TRANSCRIBING,
+                "正在转写音频…" if audio_only else "开始转写与截帧…",
+            )
 
             transcript_path = job_dir / "transcript.json"
             frames_path = job_dir / "frames.json"
@@ -190,7 +195,10 @@ class Pipeline:
             from vidlens.models import Frame
 
             existing_frames: list[Frame] | None = None
-            if frames_path.exists():
+            if audio_only:
+                # 纯音频没有画面：跳过截图，截图列表为空
+                existing_frames = []
+            elif frames_path.exists():
                 import json as _json
 
                 _fdata = _json.loads(frames_path.read_text(encoding="utf-8"))
@@ -207,7 +215,7 @@ class Pipeline:
             def _update_parallel_progress() -> None:
                 avg = (transcribe_progress[0] + frames_progress[0]) / 2.0
                 pct = 40 + int(avg * 30)
-                msg = "转写与截帧并行处理中…"
+                msg = "正在转写音频…" if audio_only else "转写与截帧并行处理中…"
                 set_progress(pct, JobStage.TRANSCRIBING, msg)
 
             def _do_transcribe() -> Transcript:
@@ -285,7 +293,7 @@ class Pipeline:
 
             if t_future is not None and transcript is not None:
                 transcript_path.write_text(transcript.model_dump_json(indent=2), encoding="utf-8")
-            if f_future is not None:
+            if f_future is not None or audio_only:
                 import json as _json
 
                 frames_path.write_text(
@@ -293,9 +301,17 @@ class Pipeline:
                     encoding="utf-8",
                 )
 
+            # 纯音频没有画面可依据：没有语音就无法分析，不调用模型
+            if audio_only and not transcript.segments:
+                raise VidLensError(ErrorCode.TRANSCRIBE_FAILED, "音频里没有识别到语音，无法分析")
+
             finish_stage(JobStage.TRANSCRIBING)
             finish_stage(JobStage.EXTRACTING_FRAMES)
-            set_progress(70, JobStage.TRANSCRIBING, "转写与截帧完成")
+            set_progress(
+                70,
+                JobStage.TRANSCRIBING,
+                "转写完成（音频文件，无需截图）" if audio_only else "转写与截帧完成",
+            )
 
             cancel.raise_if_cancelled()
 

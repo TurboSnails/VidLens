@@ -188,3 +188,36 @@ def test_prompt_youtube_shows_link_field(tmp_path: Path) -> None:
 
     assert "**链接**" in meta_text
     assert "来源文件" not in meta_text
+
+
+# ── add-audio-upload：音频文档 ────────────────────────────────────────────
+
+
+def test_markdown_audio_header() -> None:
+    """Scenario: 音频文档头部 → 平台「本地文件（音频）」、来源文件、没有图片"""
+    meta = VideoMeta(
+        url="local:播客第 12 期.mp3",
+        platform=Platform.LOCAL,
+        title="播客第 12 期",
+        duration_s=3000.0,
+        audio_only=True,
+    )
+    md = render_markdown(meta, _make_transcript(), [], _make_analysis(), _ANALYZED_AT)
+    assert "- **平台**：本地文件（音频）" in md
+    assert "- **来源文件**：播客第 12 期.mp3" in md
+    assert "原链接" not in md
+    assert "![" not in md
+    assert "其他截图" not in md
+
+
+def test_markdown_audio_untitled_fallback() -> None:
+    meta = VideoMeta(url="local:.mp3", platform=Platform.LOCAL, title=None, audio_only=True)
+    md = render_markdown(meta, _make_transcript(), [], _make_analysis(), _ANALYZED_AT)
+    assert md.startswith("# 未命名音频")
+
+
+def test_markdown_video_platform_unchanged() -> None:
+    """回归：视频上传的平台仍显示「本地文件」"""
+    meta = VideoMeta(url="local:a.mp4", platform=Platform.LOCAL, title="a", duration_s=1.0)
+    md = render_markdown(meta, _make_transcript(), [], _make_analysis(), _ANALYZED_AT)
+    assert "- **平台**：本地文件\n" in md

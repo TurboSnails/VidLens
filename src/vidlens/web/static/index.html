@@ -9,7 +9,7 @@
 <body>
   <header class="site-header">
     <h1>VidLens 视镜</h1>
-    <p class="tagline">粘贴 YouTube / X / 抖音 / B 站视频链接，或上传本地视频文件，自动生成分析文档</p>
+    <p class="tagline">粘贴 YouTube / X / 抖音 / B 站视频链接，或上传本地视频、音频文件，自动生成分析文档</p>
   </header>
 
   <div id="health-banner" class="health-banner hidden"></div>
@@ -34,17 +34,17 @@
         class="upload-dropzone"
         tabindex="0"
         role="button"
-        aria-label="拖入视频文件，或点击选择文件"
+        aria-label="拖入视频或音频文件，或点击选择文件"
       >
         <div class="upload-dropzone-inner">
           <span class="upload-icon" aria-hidden="true">⬆</span>
-          <span class="upload-hint-main">拖入视频文件，或 <span class="upload-pick-link">选择文件</span></span>
-          <span id="upload-hint-formats" class="upload-hint-formats">支持 mp4、mov、mkv 等格式</span>
+          <span class="upload-hint-main">拖入视频或音频文件，或 <span class="upload-pick-link">选择文件</span></span>
+          <span id="upload-hint-formats" class="upload-hint-formats">支持 mp4、mov、mp3、m4a 等视频和音频格式</span>
         </div>
         <input
           id="upload-file-input"
           type="file"
-          accept="video/*,.mp4,.mov,.m4v,.mkv,.webm,.avi"
+          accept="video/*,audio/*,.mp4,.mov,.m4v,.mkv,.webm,.avi,.mp3,.m4a,.wav,.aac,.flac,.ogg,.opus"
           class="hidden"
           aria-hidden="true"
           tabindex="-1"

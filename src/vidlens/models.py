@@ -58,12 +58,15 @@ class VideoMeta(BaseModel):
     duration_s: float | None = None
     thumbnail_url: str | None = None
     upload_date: str | None = None  # YYYY-MM-DD
+    # 纯音频（上传的音频文件，或只有音轨的文件）：跳过截图，分析与文档按音频处理。
+    # 老 meta.json 没有该字段时为 False（按视频处理）。
+    audio_only: bool = False
 
 
 class DownloadedMedia(BaseModel):
     """下载阶段的产物。路径均为绝对路径。"""
 
-    video_path: Path
+    video_path: Path  # 媒体文件路径（纯音频任务为音频文件，字段名沿用）
     subtitle_paths: list[Path] = Field(default_factory=list)
 
 
