@@ -7,10 +7,10 @@
 ## Requirements
 
 ### Requirement: 定时真实平台巡检
-系统 SHALL 每周至少一次在 Linux 与 macOS 上，用真实 YouTube、X 与抖音公开视频执行解析、下载、转写（字幕与语音识别各一次）和抽帧，并支持手动触发；依赖锁文件、视频获取或媒体处理代码变更的 PR 也 SHALL 运行同一巡检。
+系统 SHALL 每周至少一次在 Linux 与 macOS 上，用真实 YouTube、X、抖音与 B 站公开视频执行解析、下载、转写（字幕与语音识别各一次）和抽帧，并支持手动触发；依赖锁文件、视频获取或媒体处理代码变更的 PR 也 SHALL 运行同一巡检。
 
 #### Scenario: 平台链路正常
-- **WHEN** 定时巡检运行且 YouTube、X、抖音样例均能下载并截出关键帧（YouTube 另完成字幕与语音识别）
+- **WHEN** 定时巡检运行且 YouTube、X、抖音、B 站样例均能下载并截出关键帧（YouTube 另完成字幕与语音识别）
 - **THEN** 巡检通过
 
 #### Scenario: 单个 X 样例失效
@@ -24,6 +24,14 @@
 #### Scenario: 抖音分享页失效
 - **WHEN** 抖音样例解析或下载失败（含分享页改版）
 - **THEN** 巡检失败并按「巡检失败告警」处理
+
+#### Scenario: B 站多 P 样例
+- **WHEN** 巡检处理 B 站多 P 样例的第 2 P
+- **THEN** 解析得到第 2 P 的标题与时长，下载并截出关键帧；失败时巡检失败并按「巡检失败告警」处理
+
+#### Scenario: B 站限流
+- **WHEN** B 站对巡检机器返回限流（HTTP 412 等），间隔重试 3 次后仍然如此
+- **THEN** 该用例记为跳过（结果不确定）并写明原因，不判定为平台失效（GitHub 托管机器的数据中心 IP 常见）
 
 #### Scenario: 样例链接只读取固定的公开视频
 - **WHEN** 巡检运行
@@ -45,7 +53,7 @@
 - **THEN** 评论“已恢复”并关闭该 issue
 
 ### Requirement: 本机定时巡检
-系统 SHALL 提供在用户 Mac 上安装每周定时巡检的脚本：每次在独立的 main 克隆中更新到最新 origin/main 后运行同一套巡检，YouTube 人机验证在重试后仍失败时 SHALL 判为失败（不跳过）；失败时 SHALL 发系统通知，并在 GitHub 开独立于 CI 巡检的 issue（已存在则追加评论），之后通过时 SHALL 评论并关闭该 issue。巡检 SHALL NOT 修改用户的工作目录或当前分支。
+系统 SHALL 提供在用户 Mac 上安装每周定时巡检的脚本：每次在独立的 main 克隆中更新到最新 origin/main 后运行同一套巡检，YouTube 人机验证与 B 站限流在重试后仍失败时 SHALL 判为失败（不跳过）；失败时 SHALL 发系统通知，并在 GitHub 开独立于 CI 巡检的 issue（已存在则追加评论），之后通过时 SHALL 评论并关闭该 issue。巡检 SHALL NOT 修改用户的工作目录或当前分支。
 
 #### Scenario: 本机巡检通过
 - **WHEN** 定时任务触发且 YouTube、X 样例均成功
@@ -53,6 +61,10 @@
 
 #### Scenario: 本机 YouTube 人机验证
 - **WHEN** 本机巡检中 YouTube 重试 3 次后仍为人机验证
+- **THEN** 巡检判为失败，发系统通知并开（或追加）本机巡检失败 issue
+
+#### Scenario: 本机 B 站限流
+- **WHEN** 本机巡检中 B 站重试 3 次后仍被限流
 - **THEN** 巡检判为失败，发系统通知并开（或追加）本机巡检失败 issue
 
 #### Scenario: 无法更新巡检克隆
