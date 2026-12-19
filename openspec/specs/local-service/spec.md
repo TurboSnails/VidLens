@@ -1,0 +1,40 @@
+# local-service Specification
+
+## Purpose
+让 VidLens 在用户的 Mac 上作为登录后自动运行、崩溃自动重启的常驻服务，始终运行最新 main，且不影响用户的仓库工作目录；任务数据与凭据安全地保存在本机。
+
+## Requirements
+
+### Requirement: 本机常驻服务
+系统 SHALL 提供在用户 Mac 上把 VidLens 安装为登录后自动运行的服务的脚本：服务在独立的 main 克隆中运行，每次启动前尝试更新到最新 origin/main，进程异常退出后 SHALL 自动重启。服务 SHALL NOT 修改用户的仓库工作目录或当前分支。
+
+#### Scenario: 登录后自动可用
+- **WHEN** 已安装服务的用户登录 Mac
+- **THEN** 无需打开终端，`http://127.0.0.1:8765` 即可访问
+
+#### Scenario: 进程异常退出
+- **WHEN** 服务进程崩溃或被结束
+- **THEN** launchd 在节流间隔后自动重新启动服务
+
+#### Scenario: 启动时无法更新代码
+- **WHEN** 启动时拉取 origin/main 失败（如断网）
+- **THEN** 记录日志，并用克隆中已有的代码照常启动服务
+
+#### Scenario: 不影响用户工作区
+- **WHEN** 用户的仓库工作目录处于其他分支或有未提交改动
+- **THEN** 服务只使用自己的克隆，用户工作目录不变
+
+### Requirement: 常驻服务的数据与凭据
+常驻服务的任务数据 SHALL 存放在代码克隆之外，更新代码不删除历史任务。服务 SHALL 能使用 `ant auth login` 保存的登录信息；用户改用 API key 时，key SHALL 只存放在权限为 600 的本机配置文件中，SHALL NOT 写入仓库或 launchd 配置文件。安装脚本 SHALL NOT 覆盖已有的配置文件。
+
+#### Scenario: 使用 ant 登录信息
+- **WHEN** 用户已执行 `ant auth login` 且未设置 API key
+- **THEN** 常驻服务的健康检查显示已配置凭据，分析阶段能调用 Claude
+
+#### Scenario: 重新安装
+- **WHEN** 用户已在配置文件中写入 API key 后再次执行安装
+- **THEN** 配置文件内容保持不变
+
+#### Scenario: 更新代码后保留任务
+- **WHEN** 服务重启并更新到新的 origin/main
+- **THEN** 之前的任务与报告仍在任务列表中
