@@ -1,20 +1,22 @@
 """依赖装配：把各阶段的真实实现接入流水线与任务管理器。"""
 
 from vidlens.analysis.analyzer import ClaudeAnalyzer
+from vidlens.analysis.codex import CodexAnalyzer
+from vidlens.analysis.gemini import GeminiAnalyzer
 from vidlens.config import Settings
 from vidlens.jobs.manager import JobManager
 from vidlens.jobs.pipeline import Pipeline
 from vidlens.jobs.store import JobStore
 from vidlens.media.keyframes import FfmpegFrameExtractor
 from vidlens.media.transcribe import MediaTranscriber
-from vidlens.models import Platform
+from vidlens.models import LlmProvider, Platform
 from vidlens.report.export import MarkdownReportExporter
 from vidlens.report.markdown import MarkdownReportRenderer
 from vidlens.sources.local import LocalFileSource
 from vidlens.sources.routing import RoutingSource
 from vidlens.sources.url import parse_input
 from vidlens.sources.ytdlp import YtDlpSource
-from vidlens.stages import ReportExporter
+from vidlens.stages import Analyzer, ReportExporter
 
 
 def build_manager(settings: Settings) -> JobManager:
@@ -31,13 +33,20 @@ def build_manager(settings: Settings) -> JobManager:
             Platform.LOCAL: local_source,
         }
     )
+    claude = ClaudeAnalyzer(settings)
+    analyzers: dict[LlmProvider, Analyzer] = {
+        LlmProvider.CLAUDE: claude,
+        LlmProvider.CODEX: CodexAnalyzer(settings),
+        LlmProvider.GEMINI: GeminiAnalyzer(settings),
+    }
     pipeline = Pipeline(
         settings,
         source=routing,
         transcriber=MediaTranscriber(settings),
         frames=FfmpegFrameExtractor(settings),
-        analyzer=ClaudeAnalyzer(settings),
+        analyzer=claude,
         renderer=MarkdownReportRenderer(),
+        analyzers=analyzers,
     )
     return JobManager(settings, JobStore(settings.jobs_dir), pipeline, parse_input)
 

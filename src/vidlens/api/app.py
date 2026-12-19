@@ -21,7 +21,7 @@ from starlette.requests import ClientDisconnect
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, VidLensError
 from vidlens.jobs.manager import JobManager
-from vidlens.models import JobStatus
+from vidlens.models import LLM_PROVIDER_NAMES, JobStatus, LlmProvider
 from vidlens.sources.local import UPLOAD_EXTENSIONS, probe_media, sanitize_display_name
 from vidlens.stages import ReportExporter
 
@@ -57,28 +57,80 @@ def _error_response(code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
 
 
+def _claude_configured(home_dir: Path) -> bool:
+    """Claude 凭据：环境变量，或 `ant auth login` 写入的配置目录。"""
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        return True
+    config_dir = home_dir / ".config" / "anthropic"
+    return config_dir.exists() and any(config_dir.iterdir())
+
+
+def _gemini_configured() -> bool:
+    return bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
+
+
+def _codex_configured(settings: Settings, home_dir: Path) -> bool:
+    """Codex：能找到命令，且已登录（auth.json）或设置了 CODEX_API_KEY。只读本机状态。"""
+    found = (
+        Path(settings.codex_bin).is_file()
+        if settings.codex_bin
+        else shutil.which("codex") is not None
+    )
+    if not found:
+        return False
+    if os.environ.get("CODEX_API_KEY"):
+        return True
+    codex_home = os.environ.get("CODEX_HOME")
+    base = Path(codex_home) if codex_home else home_dir / ".codex"
+    return (base / "auth.json").is_file()
+
+
 def _health_check(settings: Settings, home_dir: Path | None = None) -> dict[str, Any]:
     ffmpeg_ok = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+    home = home_dir if home_dir is not None else Path.home()
 
-    # LLM 凭据检测：环境变量或配置目录
-    llm_configured = False
-    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
-        llm_configured = True
-    else:
-        base = home_dir if home_dir is not None else Path.home()
-        config_dir = base / ".config" / "anthropic"
-        if config_dir.exists() and any(config_dir.iterdir()):
-            llm_configured = True
+    configured = {
+        LlmProvider.CODEX: _codex_configured(settings, home),
+        LlmProvider.GEMINI: _gemini_configured(),
+        LlmProvider.CLAUDE: _claude_configured(home),
+    }
+    models: dict[LlmProvider, str | None] = {
+        LlmProvider.CODEX: settings.codex_model,
+        LlmProvider.GEMINI: settings.gemini_model,
+        LlmProvider.CLAUDE: settings.model,
+    }
 
     return {
         "ffmpeg": ffmpeg_ok,
-        "llm_configured": llm_configured,
+        # 默认分析模型是否可用（只用 Claude 时与原含义相同）
+        "llm_configured": configured[settings.llm_provider],
+        "llm_provider": settings.llm_provider.value,
+        "llm_providers": [
+            {
+                "id": p.value,
+                "name": LLM_PROVIDER_NAMES[p],
+                "configured": configured[p],
+                "model": models[p],
+            }
+            for p in LlmProvider
+        ],
         "model": settings.model,
         "whisper_model": settings.whisper_model,
         "max_upload_mb": settings.max_upload_mb,
         "upload_extensions": sorted(UPLOAD_EXTENSIONS),
         "max_audio_duration_s": settings.max_audio_duration_s,
     }
+
+
+def _parse_provider(value: str | None) -> LlmProvider | None:
+    """校验请求中的分析模型；未指定返回 None，非法抛 INVALID_INPUT。"""
+    if value is None or value == "":
+        return None
+    try:
+        return LlmProvider(value)
+    except ValueError:
+        choices = "、".join(p.value for p in LlmProvider)
+        raise VidLensError(ErrorCode.INVALID_INPUT, f"分析模型只能是 {choices} 之一") from None
 
 
 def create_app(
@@ -148,11 +200,16 @@ def create_app(
     # ── 任务 ───────────────────────────────────────────────────────────
     class SubmitBody(BaseModel):
         input: str
+        provider: str | None = None
+
+    class RetryBody(BaseModel):
+        provider: str | None = None
 
     @app.post("/api/jobs", status_code=201)
     async def create_job(body: SubmitBody) -> JSONResponse:
         try:
-            job = _manager.submit(body.input)
+            provider = _parse_provider(body.provider)
+            job = _manager.submit(body.input, provider)
         except VidLensError as exc:
             return _error_response(exc.code, exc.message)
         return JSONResponse(job.model_dump(mode="json"), status_code=201)
@@ -179,9 +236,10 @@ def create_app(
         return JSONResponse(job.model_dump(mode="json"))
 
     @app.post("/api/jobs/{job_id}/retry")
-    async def retry_job(job_id: str) -> JSONResponse:
+    async def retry_job(job_id: str, body: RetryBody | None = None) -> JSONResponse:
         try:
-            job = _manager.retry(job_id)
+            provider = _parse_provider(body.provider if body is not None else None)
+            job = _manager.retry(job_id, provider)
         except VidLensError as exc:
             return _error_response(exc.code, exc.message)
         return JSONResponse(job.model_dump(mode="json"))
@@ -236,6 +294,12 @@ def create_app(
         响应：201 + Job JSON；校验失败返回对应错误码。
         """
         from vidlens.models import format_timestamp
+
+        # ── 分析模型（查询参数，先于接收数据校验）──────────────────
+        try:
+            provider = _parse_provider(request.query_params.get("provider"))
+        except VidLensError as exc:
+            return _error_response(exc.code, exc.message)
 
         # ── 文件名校验 ──────────────────────────────────────────────
         raw_filename = request.headers.get("x-filename", "").strip()
@@ -369,7 +433,7 @@ def create_app(
 
             # ── 创建任务（线程池中执行文件移动）──────────────────
             job = await run_in_threadpool(
-                _manager.submit_upload, display_name, part_path, probe_result
+                _manager.submit_upload, display_name, part_path, probe_result, provider
             )
             return JSONResponse(job.model_dump(mode="json"), status_code=201)
 

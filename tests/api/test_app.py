@@ -17,6 +17,7 @@ from vidlens.errors import ErrorCode
 from vidlens.jobs.manager import JobManager
 from vidlens.jobs.pipeline import Pipeline
 from vidlens.jobs.store import JobStore
+from vidlens.models import LlmProvider
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "jobs"))
 from conftest import (  # type: ignore[import-not-found]
@@ -117,6 +118,7 @@ def test_health_llm_configured_via_env(
 ) -> None:
     """设置 ANTHROPIC_API_KEY 后 llm_configured=True"""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    settings = settings.model_copy(update={"llm_provider": LlmProvider.CLAUDE})
     with make_client(settings, store) as c:
         resp = c.get("/api/health")
     assert resp.json()["llm_configured"] is True
@@ -131,6 +133,7 @@ def test_health_llm_configured_via_config_dir(
     config_dir.mkdir(parents=True)
     (config_dir / "config.json").write_text("{}", encoding="utf-8")
 
+    settings = settings.model_copy(update={"llm_provider": LlmProvider.CLAUDE})
     with make_client(settings, store, home_dir=home) as c:
         resp = c.get("/api/health")
     assert resp.json()["llm_configured"] is True
@@ -144,6 +147,7 @@ def test_health_llm_not_configured_when_no_creds(
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     home = tmp_path / "empty_home"
     home.mkdir()
+    settings = settings.model_copy(update={"llm_provider": LlmProvider.CLAUDE})
     with make_client(settings, store, home_dir=home) as c:
         resp = c.get("/api/health")
     assert resp.json()["llm_configured"] is False

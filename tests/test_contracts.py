@@ -7,8 +7,10 @@ from vidlens.analysis_schema import VideoAnalysis
 from vidlens.config import Settings
 from vidlens.errors import JobCancelled
 from vidlens.models import (
+    LLM_PROVIDER_NAMES,
     CancelToken,
     Job,
+    LlmProvider,
     Platform,
     VideoMeta,
     format_timestamp,
@@ -155,3 +157,51 @@ def test_audio_duration_setting() -> None:
     assert Settings().max_duration_s == 1800  # 视频上限不变
     s = Settings.from_env({"VIDLENS_MAX_AUDIO_DURATION": "3600"})
     assert s.max_audio_duration_s == 3600
+
+
+def test_llm_provider_settings_defaults() -> None:
+    s = Settings.from_env({})
+    assert s.llm_provider == LlmProvider.CODEX
+    assert s.gemini_model == "gemini-3.8-flash"
+    assert s.codex_model is None
+    assert s.codex_effort == "medium"
+    assert s.codex_bin is None
+    assert s.codex_timeout_s == 900
+
+
+def test_llm_provider_settings_from_env() -> None:
+    s = Settings.from_env(
+        {
+            "VIDLENS_LLM_PROVIDER": " Gemini ",
+            "VIDLENS_GEMINI_MODEL": "gemini-x",
+            "VIDLENS_CODEX_MODEL": "gpt-y",
+            "VIDLENS_CODEX_EFFORT": "high",
+            "VIDLENS_CODEX_BIN": "/opt/codex",
+            "VIDLENS_CODEX_TIMEOUT": "60",
+        }
+    )
+    assert s.llm_provider == LlmProvider.GEMINI
+    assert s.gemini_model == "gemini-x"
+    assert s.codex_model == "gpt-y"
+    assert s.codex_effort == "high"
+    assert s.codex_bin == "/opt/codex"
+    assert s.codex_timeout_s == 60
+
+
+def test_llm_provider_invalid_value() -> None:
+    """Scenario: 配置值非法 → 启动失败并列出可选值"""
+    with pytest.raises(ValueError, match="codex、gemini、claude"):
+        Settings.from_env({"VIDLENS_LLM_PROVIDER": "gpt"})
+
+
+def test_llm_provider_names_cover_all() -> None:
+    assert set(LLM_PROVIDER_NAMES) == set(LlmProvider)
+
+
+def test_old_job_without_llm_provider() -> None:
+    """Scenario: 老任务没有分析模型字段 → 读取为 None"""
+    old = Job.model_validate_json(
+        '{"id":"a","input":"x","url":"u","platform":"youtube",'
+        '"created_at":"2026-12-18T12:00:00Z","updated_at":"2026-12-18T12:00:00Z"}'
+    )
+    assert old.llm_provider is None

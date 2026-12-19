@@ -16,6 +16,7 @@ from vidlens.models import (
     Job,
     JobError,
     JobStatus,
+    LlmProvider,
     VideoMeta,
 )
 from vidlens.sources.local import MediaProbe
@@ -90,10 +91,15 @@ class JobManager:
     # 操作接口
     # ------------------------------------------------------------------
 
-    def submit(self, text: str) -> Job:
-        """解析链接，创建任务并入队；解析失败直接抛出。"""
+    def submit(self, text: str, provider: LlmProvider | None = None) -> Job:
+        """解析链接，创建任务并入队；解析失败直接抛出。
+
+        provider 为本任务的分析模型，未指定时用配置默认值。
+        """
         link = self._link_parser(text)
         job = self._store.create(text, link)
+        job.llm_provider = provider or self._settings.llm_provider
+        self._store.save(job)
         self._inc_pending()
         self._queue.put(job.id)
         return job
@@ -103,6 +109,7 @@ class JobManager:
         display_name: str,
         staged_path: Path,
         probe_result: MediaProbe,
+        provider: LlmProvider | None = None,
     ) -> Job:
         """从已暂存的上传文件创建任务并入队。
 
@@ -144,8 +151,9 @@ class JobManager:
             )
             (job_dir / "meta.json").write_text(meta.model_dump_json(indent=2), encoding="utf-8")
 
-            # 更新 job.meta（让列表立即显示标题）
+            # 更新 job.meta（让列表立即显示标题）与分析模型
             job.meta = meta
+            job.llm_provider = provider or self._settings.llm_provider
             self._store.save(job)
 
             # 预写 media.json
@@ -190,8 +198,12 @@ class JobManager:
 
         return self._store.get(job_id)
 
-    def retry(self, job_id: str) -> Job:
-        """重试 failed/cancelled 任务：清 error，重置 progress/stage，status queued，入队。"""
+    def retry(self, job_id: str, provider: LlmProvider | None = None) -> Job:
+        """重试 failed/cancelled 任务：清 error，重置 progress/stage，status queued，入队。
+
+        provider 指定时换用该分析模型；未指定时沿用任务原来的模型（老任务用配置默认值）。
+        已完成的下载、转写、截图由流水线复用。
+        """
         job = self._store.get(job_id)
         if job.status not in (JobStatus.FAILED, JobStatus.CANCELLED):
             raise VidLensError(
@@ -206,6 +218,7 @@ class JobManager:
         job.error = None
         job.video_type = None
         job.recommendation = None
+        job.llm_provider = provider or job.llm_provider or self._settings.llm_provider
         self._store.save(job)
         self._inc_pending()
         self._queue.put(job_id)

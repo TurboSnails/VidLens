@@ -34,7 +34,7 @@ VidLens 是一个跨平台的视频内容分析工具。输入视频链接，自
 - 客户端：本机网页（MVP）；后续 Flutter / Jetpack Compose
 - 视频处理：yt-dlp、FFmpeg
 - 语音识别：faster-whisper（本地）
-- 内容分析：Claude 多模态模型（Anthropic Python SDK）
+- 内容分析：可选 Codex（本机 `codex` 命令行）、Gemini（google-genai SDK）、Claude（Anthropic Python SDK）多模态模型
 - 文档输出：Markdown / PDF / DOCX
 
 ## 🚧 当前状态：MVP
@@ -47,7 +47,7 @@ VidLens 是一个跨平台的视频内容分析工具。输入视频链接，自
 - 支持**上传音频文件**（mp3、m4a、wav、aac、flac、ogg、opus，默认最长 2 小时）：跳过截图，只根据转写内容分析；音频里识别不到语音时直接提示，不调用模型
 - 有人工字幕时直接用字幕，否则用本地 faster-whisper 语音识别（中英文自动识别）
 - ffmpeg 场景切换截图 + 感知哈希去重，默认最多 20 张
-- Claude 多模态分析：判定项目型 / 内容型（含置信度），按类型输出结构化内容和建议
+- 多模态分析：判定项目型 / 内容型（含置信度），按类型输出结构化内容和建议；分析模型可在网页上按任务选择 Codex、Gemini 或 Claude，失败后可换一个模型重试（不重新下载和转写）
 - 生成图文 Markdown，网页预览，下载 zip（`report.md` + `images/`）
 - 任务可取消、重试；服务只监听 `127.0.0.1`，数据只存本机
 
@@ -61,9 +61,10 @@ VidLens 是一个跨平台的视频内容分析工具。输入视频链接，自
 # 1. 安装依赖
 uv sync
 
-# 2. 配置 Claude 凭据（二选一）
-ant auth login                      # 推荐：浏览器登录 Claude Console 账号
-export ANTHROPIC_API_KEY=sk-ant-…   # 或者使用 API Key
+# 2. 配置分析模型（至少一个，详见下方「分析模型」）
+codex login                         # 默认：Codex，用 ChatGPT 账号登录
+export GEMINI_API_KEY=…             # 可选：Gemini，Google AI Studio 的免费 key
+ant auth login                      # 可选：Claude（或 export ANTHROPIC_API_KEY=sk-ant-…）
 
 # 3. 启动
 uv run vidlens                      # 打开 http://127.0.0.1:8765
@@ -85,7 +86,21 @@ scripts/service/install-service.sh uninstall   # 卸载
 
 - 服务在单独的 main 克隆里运行（`~/Library/Application Support/vidlens/app`），每次启动先更新到最新 origin/main；断网时用现有代码照常启动。不碰你的工作目录和分支。
 - 任务数据在 `~/Library/Application Support/vidlens/data`，与代码分开，更新不会丢历史任务。
-- 凭据：先执行 `ant auth login`（服务直接读取登录信息，不用重启）；或把 `ANTHROPIC_API_KEY` 写进 `~/Library/Application Support/vidlens/env`（仅本人可读，安装时生成模板），然后 `restart`。下方「配置」表中的 `VIDLENS_*` 设置也写在这个文件里。
+- 凭据：Codex 执行 `codex login`、Claude 执行 `ant auth login` 即可（服务直接读取登录信息，不用重启）。Gemini key、`ANTHROPIC_API_KEY` 写进 `~/Library/Application Support/vidlens/env`（仅本人可读，安装时生成模板），然后 `restart`。下方「配置」表中的 `VIDLENS_*` 设置也写在这个文件里。
+
+## 🤖 分析模型
+
+网页「开始分析」旁的下拉框可以给每个任务选择分析模型，选择会被记住；任务失败后，可以在「重试」旁换一个模型再试，已完成的下载、转写和截图不会重做。三种模型使用相同的提示词和结果结构。
+
+| 模型 | 准备 | 说明 |
+| --- | --- | --- |
+| **Codex**（默认） | 安装 Codex CLI，执行 `codex login` 用 ChatGPT 账号登录 | VidLens 调用本机 `codex exec`，额度和速度取决于你的 ChatGPT 套餐。Codex 以只读沙箱、空的临时目录运行，不保存会话、不加载你的 Codex 配置 |
+| **Gemini** | 在 [Google AI Studio](https://aistudio.google.com) 创建免费 API key，在 env 文件写入 `GEMINI_API_KEY=…` 后 `restart` | 默认模型 `gemini-3.8-flash`；免费档有每分钟、每天的调用次数上限 |
+| **Claude** | `ant auth login`，或设置 `ANTHROPIC_API_KEY` | 默认模型 `claude-opus-5-5` |
+
+隐私：Gemini 免费档发送的内容（转写文本和截图）会被 Google 用于改进产品；Codex 走你的 ChatGPT 账号，是否用于训练取决于 ChatGPT「设置 → 数据控制」；Claude 按 Anthropic API 条款处理。不想让某段内容被用于训练时，换用对应的模型或调整账号设置。
+
+key 只写在本机 env 文件中，不要提交到仓库，也不要贴到聊天或网页里。
 
 ## ⚙️ 配置（环境变量，均可选）
 
@@ -93,8 +108,14 @@ scripts/service/install-service.sh uninstall   # 卸载
 | --- | --- | --- |
 | `VIDLENS_DATA_DIR` | `./data` | 任务、截图、文档的存放目录 |
 | `VIDLENS_PORT` | `8765` | 端口（只监听 127.0.0.1） |
-| `VIDLENS_MODEL` | `claude-opus-5-5` | 分析用的 Claude 模型 |
-| `VIDLENS_EFFORT` | `medium` | 模型推理强度：`low` / `medium` / `high` |
+| `VIDLENS_LLM_PROVIDER` | `codex` | 默认分析模型：`codex` / `gemini` / `claude`（网页上可按任务改） |
+| `VIDLENS_CODEX_BIN` | 从 PATH 查找 | `codex` 命令的完整路径（服务找不到 codex 时设置） |
+| `VIDLENS_CODEX_MODEL` | Codex 默认 | Codex 使用的模型 |
+| `VIDLENS_CODEX_EFFORT` | `medium` | Codex 推理强度 |
+| `VIDLENS_CODEX_TIMEOUT` | `900` | 单次 Codex 分析的超时（秒） |
+| `VIDLENS_GEMINI_MODEL` | `gemini-3.8-flash` | Gemini 模型 |
+| `VIDLENS_MODEL` | `claude-opus-5-5` | Claude 模型 |
+| `VIDLENS_EFFORT` | `medium` | Claude 推理强度：`low` / `medium` / `high` |
 | `VIDLENS_WHISPER_MODEL` | `small` | faster-whisper 模型：`tiny` / `base` / `small` / `medium` … |
 | `VIDLENS_MAX_DURATION` | `1800` | 视频时长上限（秒） |
 | `VIDLENS_MAX_AUDIO_DURATION` | `7200` | 上传音频的时长上限（秒）；2 小时音频的转写在 Apple Silicon 上约需 20 分钟 |
@@ -110,7 +131,8 @@ scripts/service/install-service.sh uninstall   # 卸载
 - **X 视频提示需要登录**：同上，使用浏览器 cookies。
 - **下载突然全部失败**：平台更新了反爬策略，升级 yt-dlp：`uv lock --upgrade-package yt-dlp && uv sync`。
 - **视频号 / 小红书视频怎么分析**：在手机或电脑上把视频保存为文件（或录屏），拖到网页的上传区域。上传的是副本，任务完成后自动删除（设置 `VIDLENS_KEEP_VIDEO=1` 可保留），原文件不受影响。
-- **分析阶段提示未配置凭据**：执行 `ant auth login` 或设置 `ANTHROPIC_API_KEY` 后，在网页上点「重试」。
+- **分析阶段提示未配置凭据**：按错误说明配置对应模型（Codex：`codex login`；Gemini：env 文件写入 `GEMINI_API_KEY` 后 `restart`；Claude：`ant auth login` 或 `ANTHROPIC_API_KEY`），然后在网页上点「重试」；也可以在重试旁换一个已配置的模型。
+- **Gemini 提示免费额度或频率已达上限**：稍后再试，或换 Codex / Claude 重试。
 
 ## 🧑‍💻 开发
 
