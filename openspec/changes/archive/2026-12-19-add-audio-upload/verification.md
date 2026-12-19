@@ -1,6 +1,6 @@
 # 验证报告（阶段 ⑥）
 
-**Change**：`add-audio-upload`  **模式**：标准  **分支**：`feat/add-audio-upload`（尚未推送）  **Verifier**：Orchestrator 本机门禁 + 浏览器验收；独立 Reviewer（sonnet，非 Implementer）  **日期**：2026-12-19
+**Change**：`add-audio-upload`  **模式**：标准  **分支**：`feat/add-audio-upload`（PR #20，合并为 `897bea5`）  **Verifier**：Orchestrator 本机门禁 + 浏览器验收；独立 Reviewer（sonnet，非 Implementer）  **日期**：2026-12-19
 
 ## 门禁结果
 
@@ -11,7 +11,7 @@
 | 单元 / 集成测试 | 通过 | `uv run pytest -q`：551 passed, 6 deselected（含用真实 ffmpeg 生成 mp4、mp3、带封面 mp3、纯音轨 mp4、伪装 mp3 的探测集成测试） |
 | 前端语法 | 通过 | `node --check src/vidlens/web/static/app.js` |
 | OpenSpec | 通过 | `openspec validate add-audio-upload --strict`：valid |
-| CI | 待推送后补 | 任务 3.3 |
+| CI | 通过 | PR #20 `9cb56a6`：`ci` 两次（push 50503061130 / pull_request 50503076578）均 `check (ubuntu-latest)`、`check (macos-latest)` success；`canary` 50503076574 ubuntu、macOS success |
 
 ## 浏览器验收（真实服务，独立端口 8766 与临时数据目录，验收后已停止并删除）
 
@@ -44,5 +44,4 @@
 
 ## 结论
 
-- [x] 本机门禁、浏览器验收、独立审查均通过
-- [ ] CI（推送后补）
+- [x] 本机门禁、浏览器验收、独立审查、CI 均通过，可进入 ⑦
