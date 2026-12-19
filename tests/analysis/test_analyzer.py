@@ -728,3 +728,143 @@ class TestRealSDKPath:
                 _make_meta(), _make_transcript(), [], tmp_path
             )
         assert exc_info.value.code == ErrorCode.LLM_ERROR
+
+
+# ── API 错误说明（真实 SDK 错误映射：状态码 + error_code → 具体错误类型）──────────
+
+
+def _error_body(
+    error_type: str, message: str, error_code: str | None = None, **details: Any
+) -> dict[str, Any]:
+    """构造 API 错误响应体，格式与真实返回一致。"""
+    error: dict[str, Any] = {"type": error_type, "message": message}
+    if error_code is not None:
+        error["details"] = {"error_code": error_code, **details}
+    return {"type": "error", "error": error}
+
+
+def _analyze_with_error(
+    tmp_path: Path, status: int, body: dict[str, Any], request_id: str = "req_test123"
+) -> VidLensError:
+    """让 API 返回指定错误，执行分析并返回抛出的 VidLensError。"""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(status, json=body, headers={"request-id": request_id})
+
+    def factory() -> Any:
+        return anthropic.Anthropic(
+            api_key="test-key-not-real",
+            max_retries=0,  # 429/5xx 不重试，测试不等待
+            http_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+        )
+
+    analyzer = ClaudeAnalyzer(settings=_make_settings(), client_factory=factory)
+    with pytest.raises(VidLensError) as exc_info:
+        analyzer.analyze(_make_meta(), _make_transcript(), [], tmp_path)
+    return exc_info.value
+
+
+class TestAPIErrorMessages:
+    """Spec：API 错误说明写明原因与处理办法，并附请求 ID。"""
+
+    def test_organization_on_hold_explains_and_links_appeal(self, tmp_path: Path) -> None:
+        body = _error_body(
+            "invalid_request_error",
+            "This organization has been disabled.",
+            "organization_on_hold",
+            appeal_url="https://console.anthropic.com/appeal",
+        )
+        err = _analyze_with_error(tmp_path, 400, body)
+        assert err.code == ErrorCode.LLM_ERROR
+        assert "停用" in err.message
+        assert "https://console.anthropic.com/appeal" in err.message
+        assert "ant auth login" in err.message
+        assert "req_test123" in err.message
+        assert "状态码 400" not in err.message  # 不再只给状态码
+        assert "This organization has been disabled." in err.message  # 附 API 原文
+
+    def test_categorized_error_reason_is_truncated(self, tmp_path: Path) -> None:
+        body = _error_body("rate_limit_error", "y" * 2000)
+        err = _analyze_with_error(tmp_path, 429, body)
+        assert "y" * 300 in err.message
+        assert "y" * 301 not in err.message
+
+    def test_organization_on_hold_without_appeal_url(self, tmp_path: Path) -> None:
+        body = _error_body("invalid_request_error", "disabled", "organization_on_hold")
+        err = _analyze_with_error(tmp_path, 400, body)
+        assert err.code == ErrorCode.LLM_ERROR
+        assert "停用" in err.message
+        assert "None" not in err.message
+
+    def test_authentication_error_says_invalid_or_expired(self, tmp_path: Path) -> None:
+        body = _error_body("authentication_error", "invalid x-api-key")
+        err = _analyze_with_error(tmp_path, 401, body)
+        assert err.code == ErrorCode.LLM_NOT_CONFIGURED
+        assert "过期" in err.message
+        assert "ant auth login" in err.message
+        assert "ANTHROPIC_API_KEY" in err.message
+        assert "req_test123" in err.message
+
+    def test_permission_denied_includes_api_reason(self, tmp_path: Path) -> None:
+        body = _error_body("permission_error", "Your key does not have access to this model")
+        err = _analyze_with_error(tmp_path, 403, body)
+        assert err.code == ErrorCode.LLM_NOT_CONFIGURED
+        assert "权限" in err.message
+        assert "Your key does not have access to this model" in err.message
+
+    def test_payment_required_points_to_billing(self, tmp_path: Path) -> None:
+        body = _error_body("billing_error", "Payment required")
+        err = _analyze_with_error(tmp_path, 402, body)
+        assert err.code == ErrorCode.LLM_ERROR
+        assert "余额" in err.message
+        assert "Console" in err.message
+
+    def test_spend_limit_429_points_to_billing_not_rate_limit(self, tmp_path: Path) -> None:
+        body = _error_body(
+            "rate_limit_error", "Spend limit reached", "enforced_spend_limit_reached"
+        )
+        err = _analyze_with_error(tmp_path, 429, body)
+        assert err.code == ErrorCode.LLM_ERROR
+        assert "消费上限" in err.message
+        assert "速率" not in err.message
+
+    def test_rate_limit_says_retry_later(self, tmp_path: Path) -> None:
+        body = _error_body("rate_limit_error", "Rate limited")
+        err = _analyze_with_error(tmp_path, 429, body)
+        assert err.code == ErrorCode.LLM_ERROR
+        assert "速率" in err.message
+        assert "稍后" in err.message
+        assert "req_test123" in err.message
+
+    def test_overloaded_says_busy_retry_later(self, tmp_path: Path) -> None:
+        body = _error_body("overloaded_error", "Overloaded")
+        err = _analyze_with_error(tmp_path, 529, body)
+        assert err.code == ErrorCode.LLM_ERROR
+        assert "繁忙" in err.message
+        assert "稍后" in err.message
+
+    def test_other_error_includes_status_reason_and_request_id(self, tmp_path: Path) -> None:
+        body = _error_body("invalid_request_error", "messages.0: something specific is wrong")
+        err = _analyze_with_error(tmp_path, 400, body)
+        assert err.code == ErrorCode.LLM_ERROR
+        assert "400" in err.message
+        assert "messages.0: something specific is wrong" in err.message
+        assert "req_test123" in err.message
+
+    def test_long_api_reason_is_truncated(self, tmp_path: Path) -> None:
+        body = _error_body("invalid_request_error", "x" * 2000)
+        err = _analyze_with_error(tmp_path, 400, body)
+        assert "x" * 300 in err.message
+        assert "x" * 301 not in err.message
+        assert len(err.message) < 450
+
+    def test_api_error_is_logged_with_code_and_request_id(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        body = _error_body("invalid_request_error", "disabled", "organization_on_hold")
+        with caplog.at_level("WARNING", logger="vidlens.analysis.analyzer"):
+            _analyze_with_error(tmp_path, 400, body, request_id="req_logged")
+        text = caplog.text
+        assert "organization_on_hold" in text
+        assert "req_logged" in text
+        assert "400" in text
