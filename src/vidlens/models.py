@@ -42,6 +42,21 @@ PLATFORM_NAMES: dict[Platform, str] = {
 }
 
 
+class LlmProvider(StrEnum):
+    """AI 分析使用的模型来源。"""
+
+    CODEX = "codex"  # 本机 codex 命令行（ChatGPT 登录）
+    GEMINI = "gemini"  # Google Gemini API（AI Studio key）
+    CLAUDE = "claude"  # Claude API
+
+
+LLM_PROVIDER_NAMES: dict[LlmProvider, str] = {
+    LlmProvider.CODEX: "Codex",
+    LlmProvider.GEMINI: "Gemini",
+    LlmProvider.CLAUDE: "Claude",
+}
+
+
 class ResolvedLink(BaseModel):
     """从用户输入中识别出的受支持链接。"""
 
@@ -143,6 +158,8 @@ class Job(BaseModel):
     updated_at: datetime
     video_type: str | None = None  # 完成后填，列表展示用
     recommendation: str | None = None
+    # 本任务使用的分析模型；老任务没有该字段时为 None，运行时用配置默认值
+    llm_provider: LlmProvider | None = None
 
 
 class CancelToken:

@@ -3,6 +3,7 @@
 import logging
 import threading
 import traceback
+from collections.abc import Mapping
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from typing import Any
@@ -10,11 +11,13 @@ from typing import Any
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, JobCancelled, VidLensError
 from vidlens.models import (
+    LLM_PROVIDER_NAMES,
     CancelToken,
     DownloadedMedia,
     Job,
     JobStage,
     JobStatus,
+    LlmProvider,
     StageTiming,
     Transcript,
 )
@@ -58,12 +61,15 @@ class Pipeline:
         frames: FrameExtractor,
         analyzer: Analyzer,
         renderer: ReportRenderer,
+        analyzers: Mapping[LlmProvider, Analyzer] | None = None,
     ) -> None:
         self._settings = settings
         self._source = source
         self._transcriber = transcriber
         self._frames = frames
         self._analyzer = analyzer
+        # 按任务的分析模型选择分析器；缺少对应项时退回 analyzer（design D6）
+        self._analyzers: Mapping[LlmProvider, Analyzer] = analyzers or {}
         self._renderer = renderer
 
     def run(self, job: Job, store: JobStore, cancel: CancelToken) -> None:
@@ -317,12 +323,14 @@ class Pipeline:
 
             # ── 阶段 4：analyzing (70–95) ───────────────────────────
             start_stage(JobStage.ANALYZING)
-            set_progress(70, JobStage.ANALYZING, "正在分析…")
+            provider = job.llm_provider or self._settings.llm_provider
+            analyzer = self._analyzers.get(provider, self._analyzer)
+            set_progress(70, JobStage.ANALYZING, f"正在用 {LLM_PROVIDER_NAMES[provider]} 分析…")
 
             analysis_path = job_dir / "analysis.json"
 
             analyzed_at = datetime.now(UTC)
-            analysis = self._analyzer.analyze(meta, transcript, frame_list, job_dir)
+            analysis = analyzer.analyze(meta, transcript, frame_list, job_dir)
             analysis_path.write_text(analysis.model_dump_json(indent=2), encoding="utf-8")
 
             finish_stage(JobStage.ANALYZING)

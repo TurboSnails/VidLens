@@ -25,7 +25,11 @@
         placeholder="粘贴 YouTube、X（Twitter）、抖音或 B 站视频链接、或包含链接的分享文案…"
       ></textarea>
       <div id="submit-error" class="submit-error hidden"></div>
-      <button id="submit-btn" class="btn btn-primary">开始分析</button>
+      <div class="submit-row">
+        <label for="llm-provider-select" class="llm-label">分析模型</label>
+        <select id="llm-provider-select" class="llm-select" aria-label="分析模型"></select>
+        <button id="submit-btn" class="btn btn-primary">开始分析</button>
+      </div>
 
       <!-- 上传区 -->
       <div class="upload-divider"><span>或</span></div>

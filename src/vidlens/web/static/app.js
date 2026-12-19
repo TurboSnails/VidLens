@@ -52,6 +52,65 @@ const PLATFORM_NAMES = {
   local: "本地文件",
 };
 
+// ── 分析模型 ──────────────────────────────────────────────────────────
+const LLM_STORAGE_KEY = "vidlens.llmProvider";
+const llmState = {
+  providers: [],          // [{id, name, configured, model}]，来自健康检查
+  defaultProvider: null,  // 配置的默认模型
+};
+
+// 默认模型不可用时的配置办法
+const LLM_SETUP_HINTS = {
+  codex: "默认分析模型 Codex 不可用：请安装 Codex CLI，并在终端执行 codex login 登录",
+  gemini:
+    "默认分析模型 Gemini 未配置：请在 Google AI Studio 创建免费 key，写入服务配置文件的 GEMINI_API_KEY 后重启服务",
+  claude: "未配置 Claude 凭据，请设置环境变量 ANTHROPIC_API_KEY 或运行 ant auth login",
+};
+
+function providerName(id) {
+  const p = llmState.providers.find((x) => x.id === id);
+  return p ? p.name : id;
+}
+
+// 用健康检查中的模型列表填充下拉框；未配置的标注「（未配置）」，仍可选择
+function fillProviderSelect(select, selected) {
+  select.replaceChildren();
+  for (const p of llmState.providers) {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = p.configured ? p.name : `${p.name}（未配置）`;
+    select.appendChild(opt);
+  }
+  if (llmState.providers.some((p) => p.id === selected)) {
+    select.value = selected;
+  }
+}
+
+function initProviderSelect() {
+  const select = document.getElementById("llm-provider-select");
+  if (!select) return;
+  if (llmState.providers.length === 0) {
+    select.parentElement.querySelector(".llm-label")?.classList.add("hidden");
+    select.classList.add("hidden");
+    return;
+  }
+  let saved = null;
+  try {
+    saved = localStorage.getItem(LLM_STORAGE_KEY);
+  } catch {
+    saved = null;
+  }
+  const known = llmState.providers.some((p) => p.id === saved);
+  fillProviderSelect(select, known ? saved : llmState.defaultProvider);
+}
+
+// 当前选中的分析模型；没有下拉框选项时返回 null（由服务端用默认值）
+function selectedProvider() {
+  const select = document.getElementById("llm-provider-select");
+  if (!select || llmState.providers.length === 0) return null;
+  return select.value || null;
+}
+
 // ── API 请求工具 ──────────────────────────────────────────────────────
 // issue 6: 捕获网络异常和非 JSON 响应，始终返回结构化结果
 async function apiFetch(path, options = {}) {
@@ -98,9 +157,14 @@ async function checkHealth() {
     if (!data.ffmpeg) {
       warnings.push("未检测到 ffmpeg / ffprobe，请先安装（brew install ffmpeg）");
     }
+    if (Array.isArray(data.llm_providers)) {
+      llmState.providers = data.llm_providers;
+      llmState.defaultProvider = data.llm_provider || null;
+      initProviderSelect();
+    }
     if (!data.llm_configured) {
       warnings.push(
-        "未配置模型凭据，请设置环境变量 ANTHROPIC_API_KEY 或运行 ant auth login"
+        LLM_SETUP_HINTS[data.llm_provider] || LLM_SETUP_HINTS.claude
       );
     }
 
@@ -213,8 +277,11 @@ function buildProgressBar(progress) {
 async function openDetail(jobId) {
   currentDetailId = jobId;
   document.getElementById("job-detail").classList.remove("hidden");
-  await refreshDetail(jobId);
-  schedulePoll(jobId);
+  const job = await refreshDetail(jobId);
+  // 已结束的任务不再轮询：避免重绘清掉用户在重试下拉框里的选择
+  if (!job || !["done", "failed", "cancelled"].includes(job.status)) {
+    schedulePoll(jobId);
+  }
 }
 
 function closeDetail() {
@@ -265,7 +332,7 @@ function schedulePoll(jobId) {
 
 async function refreshDetail(jobId) {
   const { ok, data: job } = await apiFetch(`/api/jobs/${jobId}`);
-  if (!ok) return;
+  if (!ok) return null;
 
   const container = document.getElementById("detail-content");
   container.innerHTML = "";
@@ -286,6 +353,13 @@ async function refreshDetail(jobId) {
   const statusText = STATUS_NAMES[job.status] || job.status;
   statusEl.textContent = stageName ? `${statusText} · ${stageName}` : statusText;
   info.appendChild(statusEl);
+
+  if (job.llm_provider) {
+    const providerEl = document.createElement("p");
+    providerEl.className = "detail-provider";
+    providerEl.textContent = `分析模型：${providerName(job.llm_provider)}`;
+    info.appendChild(providerEl);
+  }
 
   if (job.stage_message && (job.status === "running" || job.status === "queued")) {
     const msgEl = document.createElement("p");
@@ -335,11 +409,24 @@ async function refreshDetail(jobId) {
   }
 
   if (job.status === "failed" || job.status === "cancelled") {
+    // 可换一个分析模型重试（已完成的下载、转写、截图会复用）
+    let retrySelect = null;
+    if (llmState.providers.length > 0) {
+      retrySelect = document.createElement("select");
+      retrySelect.className = "llm-select";
+      retrySelect.setAttribute("aria-label", "重试使用的分析模型");
+      fillProviderSelect(retrySelect, job.llm_provider || llmState.defaultProvider);
+      actions.appendChild(retrySelect);
+    }
     const retryBtn = document.createElement("button");
     retryBtn.className = "btn btn-primary";
     retryBtn.textContent = "重试";
     retryBtn.addEventListener("click", async () => {
-      await apiFetch(`/api/jobs/${jobId}/retry`, { method: "POST" });
+      const options = { method: "POST" };
+      if (retrySelect && retrySelect.value) {
+        options.body = JSON.stringify({ provider: retrySelect.value });
+      }
+      await apiFetch(`/api/jobs/${jobId}/retry`, options);
       await refreshDetail(jobId);
       await loadJobList();
       schedulePoll(jobId);
@@ -372,6 +459,7 @@ async function refreshDetail(jobId) {
       container.appendChild(previewSection);
     }
   }
+  return job;
 }
 
 // ── 提交 ──────────────────────────────────────────────────────────────
@@ -394,7 +482,9 @@ async function submitJob() {
   try {
     const { ok, data } = await apiFetch("/api/jobs", {
       method: "POST",
-      body: JSON.stringify({ input }),
+      body: JSON.stringify(
+        selectedProvider() ? { input, provider: selectedProvider() } : { input }
+      ),
     });
 
     if (!ok) {
@@ -507,7 +597,11 @@ async function uploadFile(file) {
     xhr.onerror = () => resolve({ type: "error" });
     xhr.onabort = () => resolve({ type: "abort" });
 
-    xhr.open("POST", "/api/uploads");
+    const provider = selectedProvider();
+    const uploadUrl = provider
+      ? `/api/uploads?provider=${encodeURIComponent(provider)}`
+      : "/api/uploads";
+    xhr.open("POST", uploadUrl);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
     xhr.send(file);
@@ -559,6 +653,13 @@ function handleFilesChosen(files) {
 
 // ── 初始化 ────────────────────────────────────────────────────────────
 document.getElementById("submit-btn").addEventListener("click", submitJob);
+document.getElementById("llm-provider-select")?.addEventListener("change", (e) => {
+  try {
+    localStorage.setItem(LLM_STORAGE_KEY, e.target.value);
+  } catch {
+    // 无法保存时忽略（如隐私模式）
+  }
+});
 
 document.getElementById("url-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
