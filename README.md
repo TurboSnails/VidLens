@@ -69,6 +69,22 @@ uv run vidlens                      # 打开 http://127.0.0.1:8765
 
 首次处理没有字幕的视频时，会自动下载语音识别模型（`small` 约 500MB）。
 
+### 常驻运行（macOS，推荐日常使用）
+
+不想每次开终端？把 VidLens 装成登录后自动运行的服务，崩溃会自动重启：
+
+```bash
+scripts/service/install-service.sh install     # 安装并启动，之后一直在 http://127.0.0.1:8765
+scripts/service/install-service.sh status      # 运行状态 + 健康检查（含凭据是否已配置）
+scripts/service/install-service.sh restart     # 重启，同时更新到最新 main
+scripts/service/install-service.sh logs [-f]   # 查看日志
+scripts/service/install-service.sh uninstall   # 卸载
+```
+
+- 服务在单独的 main 克隆里运行（`~/Library/Application Support/vidlens/app`），每次启动先更新到最新 origin/main；断网时用现有代码照常启动。不碰你的工作目录和分支。
+- 任务数据在 `~/Library/Application Support/vidlens/data`，与代码分开，更新不会丢历史任务。
+- 凭据：先执行 `ant auth login`（服务直接读取登录信息，不用重启）；或把 `ANTHROPIC_API_KEY` 写进 `~/Library/Application Support/vidlens/env`（仅本人可读，安装时生成模板），然后 `restart`。下方「配置」表中的 `VIDLENS_*` 设置也写在这个文件里。
+
 ## ⚙️ 配置（环境变量，均可选）
 
 | 变量 | 默认值 | 说明 |
