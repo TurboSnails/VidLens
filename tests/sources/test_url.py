@@ -215,19 +215,6 @@ class TestDouyinUrls:
 
 
 class TestUnsupportedKnownPlatforms:
-    def test_bilibili(self) -> None:
-        """B 站"""
-        with pytest.raises(VidLensError) as exc_info:
-            parse_input("https://www.bilibili.com/video/BV1xx411c7mD")
-        assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
-        assert "B 站" in exc_info.value.message
-
-    def test_bilibili_b23(self) -> None:
-        """b23.tv 短链"""
-        with pytest.raises(VidLensError) as exc_info:
-            parse_input("https://b23.tv/abc123")
-        assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
-
     def test_weixin_channels(self) -> None:
         """微信视频号"""
         with pytest.raises(VidLensError) as exc_info:
@@ -254,13 +241,6 @@ class TestUnsupportedKnownPlatforms:
         result = parse_input("https://www.douyin.com/video/7301234567890")
         assert result.platform == Platform.DOUYIN
         assert result.url == "https://www.douyin.com/video/7301234567890"
-
-    def test_m_bilibili_subdomain(self) -> None:
-        """Issue 1: m.bilibili.com 应匹配 B 站（子域名覆盖）"""
-        with pytest.raises(VidLensError) as exc_info:
-            parse_input("https://m.bilibili.com/video/BV1xx411c7mD")
-        assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
-        assert "B 站" in exc_info.value.message
 
     def test_weixin_qq_non_channels_not_matched(self) -> None:
         """Issue 1: weixin.qq.com（非 channels 子域）不属于微信视频号"""
@@ -369,5 +349,83 @@ class TestMultipleUrls:
     def test_first_unsupported_platform_wins_over_later_unknown(self) -> None:
         """已知未支持平台 URL 在前，优先返回 PLATFORM_NOT_SUPPORTED_YET"""
         with pytest.raises(VidLensError) as exc_info:
-            parse_input("https://www.bilibili.com/video/BV1xx https://example.com/v")
+            parse_input("https://www.xiaohongshu.com/explore/abc https://example.com/v")
         assert exc_info.value.code == ErrorCode.PLATFORM_NOT_SUPPORTED_YET
+
+
+# ---------------------------------------------------------------------------
+# B 站（add-bilibili）
+# ---------------------------------------------------------------------------
+
+
+class TestBilibili:
+    def test_video_link_on_mobile(self) -> None:
+        """Scenario: B 站视频链接 - m.bilibili.com 带 p 与分享参数"""
+        result = parse_input("https://m.bilibili.com/video/BV1bK411W797?p=2&share_source=copy_web")
+        assert result.platform == Platform.BILIBILI
+        assert result.url == "https://www.bilibili.com/video/BV1bK411W797?p=2"
+
+    def test_video_link_strips_tracking(self) -> None:
+        """Scenario: B 站视频链接 - 去掉 p 以外的查询参数"""
+        result = parse_input("https://www.bilibili.com/video/BV1bK411W797/?spm_id_from=333.1007")
+        assert result.platform == Platform.BILIBILI
+        assert result.url == "https://www.bilibili.com/video/BV1bK411W797"
+
+    def test_av_link(self) -> None:
+        """Scenario: B 站 av 号链接"""
+        result = parse_input("https://www.bilibili.com/video/AV8903802/")
+        assert result.platform == Platform.BILIBILI
+        assert result.url == "https://www.bilibili.com/video/av8903802"
+
+    def test_share_text_with_b23(self) -> None:
+        """Scenario: B 站分享文案 - 识别 b23.tv 短链，识别阶段不联网（parse_input 是纯函数）"""
+        result = parse_input("【物语中的人物是如何吐槽自己的OP的-哔哩哔哩】 https://b23.tv/AbCd123")
+        assert result.platform == Platform.BILIBILI
+        assert result.url == "https://b23.tv/AbCd123"
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://www.bilibili.com/bangumi/play/ep123",
+            "https://www.bilibili.com/cheese/play/ep1",
+            "https://space.bilibili.com/123",
+            "https://live.bilibili.com/123",
+            "https://t.bilibili.com/123",
+            "https://www.bilibili.com/",
+            "https://b23.tv/abc",
+        ],
+    )
+    def test_non_video_links_rejected(self, url: str) -> None:
+        """Scenario: B 站非视频链接 → UNSUPPORTED_URL，提示只支持单个视频"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input(url)
+        assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
+        assert "单个视频" in exc_info.value.message
+
+    @pytest.mark.parametrize("p", ["abc", "0"])
+    def test_invalid_p_ignored(self, p: str) -> None:
+        """Scenario: B 站非法分 P 参数"""
+        result = parse_input(f"https://www.bilibili.com/video/BV1bK411W797?p={p}")
+        assert result.url == "https://www.bilibili.com/video/BV1bK411W797"
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://bilibili.com.evil.example/video/BV1bK411W797",
+            "https://evil-bilibili.com/video/BV1bK411W797",
+            "https://evilb23.tv/AbCd123",
+            "https://www.bilibili.com@evil.example/video/BV1bK411W797",
+        ],
+    )
+    def test_spoofed_domains(self, url: str) -> None:
+        """Scenario: 仿冒 B 站域名 → 通用 UNSUPPORTED_URL"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input(url)
+        assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
+        assert "B 站" in exc_info.value.message  # 通用提示列出受支持平台
+
+    def test_single_video_hint_is_platform_neutral(self) -> None:
+        """单视频提示不再只举 YouTube / X 的例子"""
+        with pytest.raises(VidLensError) as exc_info:
+            parse_input("https://www.bilibili.com/bangumi/play/ep123")
+        assert "watch?v=" not in exc_info.value.message

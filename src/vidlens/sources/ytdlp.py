@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 # 导入即注册平台处理器；不能依赖调用方先导入 url.py
+import vidlens.sources.bilibili
 import vidlens.sources.douyin
 import vidlens.sources.x
 import vidlens.sources.youtube  # noqa: F401
@@ -58,13 +59,25 @@ _ERROR_MAP: list[tuple[list[str], ErrorCode, str]] = [
         "YouTube 触发了人机验证（反爬限制），请稍后重试；"
         "若持续出现，可设置环境变量 VIDLENS_COOKIES_FROM_BROWSER=chrome 使用浏览器登录状态。",
     ),
-    # 通用登录
+    # 通用登录（registered users：B 站等「仅登录用户可看」）
     (
-        ["sign in", "login", "log in", "signin"],
+        ["sign in", "login", "log in", "signin", "registered users"],
         ErrorCode.LOGIN_REQUIRED,
         "该视频需要登录才能访问，可设置环境变量 VIDLENS_COOKIES_FROM_BROWSER=chrome 后重试。",
     ),
     (["private"], ErrorCode.PRIVATE_VIDEO, "该视频为私密视频，无法访问。"),
+    # B 站：「may be deleted or geo-restricted」两种可能分不清，排在通用 geo 之前
+    (
+        ["deleted or geo-restricted"],
+        ErrorCode.VIDEO_UNAVAILABLE,
+        "该视频可能已被删除，或在当前地区不可观看。",
+    ),
+    # 限流（B 站返回 412 或风控页）
+    (
+        ["rate limit", "http error 412", "precondition failed"],
+        ErrorCode.DOWNLOAD_FAILED,
+        "平台提示请求太频繁（被限流），请过几分钟再重试。",
+    ),
     (
         ["not available in your country", "geo", "georestrict", "region"],
         ErrorCode.GEO_RESTRICTED,
@@ -177,10 +190,10 @@ class YtDlpSource:
 
         uploader = info.get("uploader") or info.get("channel") or info.get("uploader_id")
 
-        # 抖音：VideoMeta.url 使用 info["webpage_url"]（规范化的作品页 URL）
+        # 抖音、B 站：VideoMeta.url 使用 info["webpage_url"]（规范化的作品页 URL）
         # 供后续 download() 使用，避免使用短链
         video_url = link.url
-        if link.platform == Platform.DOUYIN and info.get("webpage_url"):
+        if link.platform in (Platform.DOUYIN, Platform.BILIBILI) and info.get("webpage_url"):
             video_url = str(info["webpage_url"])
 
         return VideoMeta(
@@ -410,6 +423,12 @@ class YtDlpSource:
 
         if not download:
             opts["skip_download"] = True
+
+        if platform == Platform.BILIBILI:
+            # 多 P 视频只取一个分 P（链接带 p 时取第 p P，否则第 1 P），解析阶段也不展开合集
+            opts["noplaylist"] = True
+            # 720p 以内优先 H.264：AV1 软解慢，部分 ffmpeg 构建不带 AV1 解码器
+            opts["format_sort"] = ["vcodec:h264"]
 
         if self._settings.cookies_from_browser:
             opts["cookiesfrombrowser"] = (self._settings.cookies_from_browser,)

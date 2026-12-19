@@ -43,6 +43,8 @@ X_URLS = [
 ]
 # 抖音样例：约 19.8 秒公开视频，不使用 cookies
 DOUYIN_URL = "https://www.douyin.com/video/6961737553342991651"
+# B 站样例：2020 年的多 P 公开视频，取第 2 P（约 97.9 秒），同时验证分 P 选择
+BILIBILI_URL = "https://www.bilibili.com/video/BV1bK411W797?p=2"
 # 人机验证时每次尝试前的等待秒数（第一次不等）
 BOT_CHECK_WAITS_S = [0, 15, 45]
 
@@ -145,6 +147,26 @@ def test_douyin_download_and_frames(tmp_path: Path) -> None:
         f"时长应约 19.8 秒，实际：{meta.duration_s}"
     )
     assert meta.url == DOUYIN_URL, "VideoMeta.url 应为规范化作品页 URL"
+    assert media.video_path.is_file() and media.video_path.stat().st_size > 0
+
+    _assert_frames(settings, media, meta, job_dir)
+
+
+def test_bilibili_part_download_and_frames(tmp_path: Path) -> None:
+    """B 站多 P 样例第 2 P：解析 + 下载 + 抽帧（network 标记，不使用 cookies）。
+
+    Scenario: B 站多 P 样例（canary 验证）
+    """
+    settings = _settings(tmp_path)
+    source = YtDlpSource(settings)
+    job_dir = tmp_path / "bilibili"
+    meta, media = _resolve_and_download(source, BILIBILI_URL, Platform.BILIBILI, job_dir)
+
+    assert meta.title and "p02" in meta.title, f"标题应标明第 2 P，实际：{meta.title}"
+    assert meta.duration_s is not None and 90 <= meta.duration_s <= 105, (
+        f"第 2 P 时长应约 97.9 秒，实际：{meta.duration_s}"
+    )
+    assert meta.url == BILIBILI_URL
     assert media.video_path.is_file() and media.video_path.stat().st_size > 0
 
     _assert_frames(settings, media, meta, job_dir)
