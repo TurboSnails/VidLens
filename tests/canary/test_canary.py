@@ -6,8 +6,9 @@
     uv run pytest -m network tests/canary -v -rs
 
 YouTube 对数据中心 IP 常触发人机验证，这种情况记为 skip（结果不确定），
-不算平台失效；其他任何错误都算失败。本机巡检设置 VIDLENS_CANARY_STRICT_YOUTUBE=1，
-人机验证重试后仍失败也算失败（见 scripts/canary/）。
+不算平台失效；B 站对数据中心 IP 常返回 412 限流，同样记为 skip。其他任何错误都算失败。
+本机巡检设置 VIDLENS_CANARY_STRICT_YOUTUBE=1 与 VIDLENS_CANARY_STRICT_BILIBILI=1，
+人机验证或限流重试后仍失败也算失败（见 scripts/canary/）。
 """
 
 from __future__ import annotations
@@ -43,8 +44,12 @@ X_URLS = [
 ]
 # 抖音样例：约 19.8 秒公开视频，不使用 cookies
 DOUYIN_URL = "https://www.douyin.com/video/6961737553342991651"
+# B 站样例：2020 年的多 P 公开视频，取第 2 P（约 97.9 秒），同时验证分 P 选择
+BILIBILI_URL = "https://www.bilibili.com/video/BV1bK411W797?p=2"
 # 人机验证时每次尝试前的等待秒数（第一次不等）
 BOT_CHECK_WAITS_S = [0, 15, 45]
+# B 站限流时每次尝试前的等待秒数（第一次不等）
+RATE_LIMIT_WAITS_S = [0, 15, 45]
 
 
 def _noop(fraction: float, message: str) -> None:
@@ -78,6 +83,31 @@ def _youtube_download(settings: Settings, dest: Path) -> tuple[VideoMeta, Downlo
         # 本机巡检（住宅网络）几乎不会连续触发，出现即视为异常
         pytest.fail(reason)
     pytest.skip(f"{reason}（数据中心 IP 常见，结果不确定）")
+
+
+def _is_rate_limited(exc: VidLensError) -> bool:
+    return exc.code == ErrorCode.DOWNLOAD_FAILED and "频繁" in exc.message
+
+
+def _bilibili_download(settings: Settings, dest: Path) -> tuple[VideoMeta, DownloadedMedia]:
+    """下载 B 站样例；限流时间隔递增重试，仍失败则 skip（结果不确定）。"""
+    source = YtDlpSource(settings)
+    last: VidLensError | None = None
+    for attempt, wait_s in enumerate(RATE_LIMIT_WAITS_S):
+        if attempt:
+            time.sleep(wait_s)
+        try:
+            return _resolve_and_download(source, BILIBILI_URL, Platform.BILIBILI, dest)
+        except VidLensError as exc:
+            if not _is_rate_limited(exc):
+                raise
+            last = exc
+    assert last is not None
+    reason = f"B 站连续 {len(RATE_LIMIT_WAITS_S)} 次限流：{last.message}"
+    if os.environ.get("VIDLENS_CANARY_STRICT_BILIBILI") == "1":
+        # 本机巡检（国内住宅网络）不应持续限流，出现即视为异常
+        pytest.fail(reason)
+    pytest.skip(f"{reason}（B 站对数据中心 IP 常见 412，结果不确定）")
 
 
 def _resolve_and_download(
@@ -145,6 +175,25 @@ def test_douyin_download_and_frames(tmp_path: Path) -> None:
         f"时长应约 19.8 秒，实际：{meta.duration_s}"
     )
     assert meta.url == DOUYIN_URL, "VideoMeta.url 应为规范化作品页 URL"
+    assert media.video_path.is_file() and media.video_path.stat().st_size > 0
+
+    _assert_frames(settings, media, meta, job_dir)
+
+
+def test_bilibili_part_download_and_frames(tmp_path: Path) -> None:
+    """B 站多 P 样例第 2 P：解析 + 下载 + 抽帧（network 标记，不使用 cookies）。
+
+    Scenario: B 站多 P 样例（canary 验证）
+    """
+    settings = _settings(tmp_path)
+    job_dir = tmp_path / "bilibili"
+    meta, media = _bilibili_download(settings, job_dir)
+
+    assert meta.title and "p02" in meta.title, f"标题应标明第 2 P，实际：{meta.title}"
+    assert meta.duration_s is not None and 90 <= meta.duration_s <= 105, (
+        f"第 2 P 时长应约 97.9 秒，实际：{meta.duration_s}"
+    )
+    assert meta.url == BILIBILI_URL
     assert media.video_path.is_file() and media.video_path.stat().st_size > 0
 
     _assert_frames(settings, media, meta, job_dir)

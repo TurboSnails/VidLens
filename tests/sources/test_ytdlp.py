@@ -516,10 +516,10 @@ class TestSecurity:
         settings = Settings()
         source = YtDlpSource(settings=settings, ydl_factory=factory)
 
-        # 临时注销 BILIBILI 处理器来模拟"无处理器"情况（BILIBILI 不在 SUPPORTED_PLATFORMS）
-        # 或者直接使用一个实际没有注册处理器的平台
-        # Platform.BILIBILI 没有注册处理器（只在 _UNSUPPORTED_BASE_DOMAINS）
-        link = ResolvedLink(url="https://www.bilibili.com/video/BV1xx", platform=Platform.BILIBILI)
+        # Platform.XIAOHONGSHU 没有注册处理器（只在 _UNSUPPORTED_BASE_DOMAINS）
+        link = ResolvedLink(
+            url="https://www.xiaohongshu.com/explore/abc", platform=Platform.XIAOHONGSHU
+        )
         with pytest.raises(VidLensError) as exc_info:
             source.resolve(link)
         assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
@@ -978,3 +978,149 @@ def test_ytdlp_source_registers_platform_handlers_on_its_own() -> None:
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+# ---------------------------------------------------------------------------
+# B 站（add-bilibili）：yt-dlp 选项、短链提取器注册、webpage_url、错误说明
+# ---------------------------------------------------------------------------
+
+_BILI_URL = "https://www.bilibili.com/video/BV1bK411W797?p=2"
+
+
+def _capture_factory(
+    info: dict[str, Any] | None = None,
+) -> tuple[Any, list[dict[str, Any]], list[FakeYDL]]:
+    opts_captured: list[dict[str, Any]] = []
+    fakes: list[FakeYDL] = []
+
+    def factory(opts: dict[str, Any]) -> FakeYDL:
+        opts_captured.append(opts)
+        fake = FakeYDL(info=info if info is not None else {"id": "x", "title": "t"})
+        fake.download = lambda urls: None  # type: ignore[method-assign]
+        fakes.append(fake)
+        return fake
+
+    return factory, opts_captured, fakes
+
+
+class TestBilibiliIntegration:
+    def test_resolve_opts_and_short_ie(self) -> None:
+        """B 站解析：只加载 bilibili 提取器、单 P、优先 H.264，并注册 b23 短链提取器"""
+        from vidlens.sources.bilibili_ie import BilibiliShortIE
+
+        factory, opts, fakes = _capture_factory(
+            {
+                "id": "BV1bK411W797_p2",
+                "title": "物语 p02 帰り道",
+                "uploader": "某 UP",
+                "duration": 97.941,
+                "upload_date": "20200516",
+                "webpage_url": _BILI_URL,
+            }
+        )
+        source = YtDlpSource(settings=Settings(), ydl_factory=factory)
+        meta = source.resolve(
+            ResolvedLink(url="https://b23.tv/AbCd123", platform=Platform.BILIBILI)
+        )
+
+        assert opts[0]["allowed_extractors"] == ["bilibili"]
+        assert opts[0]["noplaylist"] is True
+        assert opts[0]["format_sort"] == ["vcodec:h264"]
+        assert [type(ie) for ie in fakes[0].registered_extractors] == [BilibiliShortIE]
+        # 短链解析后原链接用规范视频页
+        assert meta.url == _BILI_URL
+        assert meta.platform == Platform.BILIBILI
+        assert meta.title == "物语 p02 帰り道"
+        assert meta.duration_s == pytest.approx(97.941)
+        assert meta.upload_date == "2020-05-16"
+
+    def test_resolve_without_webpage_url_keeps_link(self) -> None:
+        factory, _, _ = _capture_factory({"id": "x", "title": "t"})
+        source = YtDlpSource(settings=Settings(), ydl_factory=factory)
+        meta = source.resolve(ResolvedLink(url=_BILI_URL, platform=Platform.BILIBILI))
+        assert meta.url == _BILI_URL
+
+    def test_download_opts(self, tmp_path: Path) -> None:
+        from vidlens.models import VideoMeta
+        from vidlens.sources.bilibili_ie import BilibiliShortIE
+
+        (tmp_path / "video.mp4").write_bytes(b"fake mp4")
+        factory, opts, fakes = _capture_factory({})
+        source = YtDlpSource(settings=Settings(), ydl_factory=factory)
+        source.download(
+            VideoMeta(url=_BILI_URL, platform=Platform.BILIBILI),
+            tmp_path,
+            lambda f, m: None,
+            CancelToken(),
+        )
+        assert opts[0]["allowed_extractors"] == ["bilibili"]
+        assert opts[0]["noplaylist"] is True
+        assert opts[0]["format_sort"] == ["vcodec:h264"]
+        assert opts[0]["format"] == "bv*[height<=720]+ba/b[height<=720]/b"
+        assert [type(ie) for ie in fakes[0].registered_extractors] == [BilibiliShortIE]
+
+    @pytest.mark.parametrize(
+        ("url", "platform"),
+        [
+            ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", Platform.YOUTUBE),
+            ("https://x.com/user/status/1234567890", Platform.X),
+            ("https://www.douyin.com/video/6961737553342991651", Platform.DOUYIN),
+        ],
+    )
+    def test_other_platforms_unchanged(self, url: str, platform: Platform) -> None:
+        """B 站专用选项不影响其他平台"""
+        factory, opts, _ = _capture_factory()
+        source = YtDlpSource(settings=Settings(), ydl_factory=factory)
+        source.resolve(ResolvedLink(url=url, platform=platform))
+        assert "format_sort" not in opts[0]
+        assert "noplaylist" not in opts[0]
+
+
+class TestBilibiliErrorMessages:
+    @staticmethod
+    def _resolve_error(msg: str) -> VidLensError:
+        import yt_dlp.utils as u
+
+        source, _ = _make_source(raise_exc=u.DownloadError(msg))
+        with pytest.raises(VidLensError) as exc_info:
+            source.resolve(_make_link(_BILI_URL, Platform.BILIBILI))
+        return exc_info.value
+
+    def test_deleted_or_geo_restricted(self) -> None:
+        """Scenario: 视频已删除或地区受限 → VIDEO_UNAVAILABLE，两种可能都提到"""
+        err = self._resolve_error(
+            "ERROR: [BiliBili] 1GJ411x7h7: This video may be deleted or geo-restricted. "
+            "You might want to try a VPN or a proxy server (with --proxy)"
+        )
+        assert err.code == ErrorCode.VIDEO_UNAVAILABLE
+        assert "删除" in err.message
+        assert "地区" in err.message
+
+    @pytest.mark.parametrize(
+        "msg",
+        [
+            "ERROR: [BiliBili] BV1xx: You have exceeded the rate limit. Try again later",
+            "ERROR: [BiliBili] BV1xx: Unable to download webpage: HTTP Error 412: "
+            "Precondition Failed (caused by <HTTPError 412: Precondition Failed>)",
+        ],
+    )
+    def test_rate_limited(self, msg: str) -> None:
+        """Scenario: B 站限流 → DOWNLOAD_FAILED，提示稍后重试"""
+        err = self._resolve_error(msg)
+        assert err.code == ErrorCode.DOWNLOAD_FAILED
+        assert "频繁" in err.message
+        assert "重试" in err.message
+
+    def test_registered_users_only(self) -> None:
+        """Scenario: 需要登录 → LOGIN_REQUIRED，提示 VIDLENS_COOKIES_FROM_BROWSER"""
+        err = self._resolve_error(
+            "ERROR: [BiliBili] BV1xx: This video is only available for registered users. "
+            "Use --cookies-from-browser or --cookies for the authentication."
+        )
+        assert err.code == ErrorCode.LOGIN_REQUIRED
+        assert "VIDLENS_COOKIES_FROM_BROWSER" in err.message
+
+    def test_plain_geo_still_geo_restricted(self) -> None:
+        """不含「deleted」的地区限制仍按 GEO_RESTRICTED"""
+        err = self._resolve_error("ERROR: This video is not available in your country")
+        assert err.code == ErrorCode.GEO_RESTRICTED

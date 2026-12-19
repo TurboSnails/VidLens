@@ -19,16 +19,16 @@ class Platform(StrEnum):
     YOUTUBE = "youtube"
     X = "x"
     DOUYIN = "douyin"
+    BILIBILI = "bilibili"
     # 已知但暂未支持
     WEIXIN_CHANNELS = "weixin_channels"
-    BILIBILI = "bilibili"
     XIAOHONGSHU = "xiaohongshu"
     # 用户上传的本地视频文件（不属于链接解析白名单）
     LOCAL = "local"
 
 
 SUPPORTED_PLATFORMS: frozenset[Platform] = frozenset(
-    {Platform.YOUTUBE, Platform.X, Platform.DOUYIN}
+    {Platform.YOUTUBE, Platform.X, Platform.DOUYIN, Platform.BILIBILI}
 )
 
 PLATFORM_NAMES: dict[Platform, str] = {

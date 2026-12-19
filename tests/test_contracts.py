@@ -124,5 +124,14 @@ def test_douyin_platform_contract() -> None:
     assert Platform("douyin") is Platform.DOUYIN
     assert PLATFORM_NAMES[Platform.DOUYIN] == "抖音"
     assert Platform.DOUYIN in SUPPORTED_PLATFORMS
-    for p in (Platform.WEIXIN_CHANNELS, Platform.BILIBILI, Platform.XIAOHONGSHU):
+    for p in (Platform.WEIXIN_CHANNELS, Platform.XIAOHONGSHU):
         assert p not in SUPPORTED_PLATFORMS
+
+
+# ── add-bilibili 契约 ─────────────────────────────────────────────────
+def test_bilibili_platform_contract() -> None:
+    from vidlens.models import PLATFORM_NAMES, SUPPORTED_PLATFORMS
+
+    assert Platform("bilibili") is Platform.BILIBILI
+    assert PLATFORM_NAMES[Platform.BILIBILI] == "B 站"
+    assert Platform.BILIBILI in SUPPORTED_PLATFORMS

@@ -8,6 +8,7 @@
 
 import re
 
+import vidlens.sources.bilibili
 import vidlens.sources.douyin
 import vidlens.sources.x
 
@@ -31,13 +32,10 @@ _TRAILING_PUNCT = re.compile(r"[)\]}>\"'.,:;!?]+$")
 # 匹配规则：host == 基础域名  OR  host.endswith('.' + 基础域名)
 # 覆盖子域（m.bilibili.com 等），同时不误判 evil-bilibili.com。
 # 微信视频号只限 channels.weixin.qq.com 及其子域（不要把整个 weixin.qq.com 当视频号）。
-# 注意：抖音已移至受支持平台，不再在此列出。
+# 注意：抖音、B 站已移至受支持平台，不再在此列出。
 _UNSUPPORTED_BASE_DOMAINS: list[tuple[str, Platform]] = [
     # 微信视频号（精确：channels.weixin.qq.com，不含 weixin.qq.com）
     ("channels.weixin.qq.com", Platform.WEIXIN_CHANNELS),
-    # B 站
-    ("bilibili.com", Platform.BILIBILI),
-    ("b23.tv", Platform.BILIBILI),
     # 小红书
     ("xiaohongshu.com", Platform.XIAOHONGSHU),
     ("xhslink.com", Platform.XIAOHONGSHU),
@@ -125,12 +123,12 @@ def parse_input(text: str) -> ResolvedLink:
             if canonical is None:
                 raise VidLensError(
                     ErrorCode.UNSUPPORTED_URL,
-                    "只支持单个视频的链接（如 watch?v=、/shorts/、/status/ 等）"
-                    "，不支持频道页或播放列表。",
+                    "只支持单个视频的链接，不支持频道页、主页、播放列表、直播或番剧等页面。",
                 )
             return ResolvedLink(url=canonical, platform=handler.platform)
 
-        # 受支持平台域名的子域但处理器不认的主机（如 live.douyin.com）→ 只支持单个视频
+        # 受支持平台域名的子域但处理器不认的主机（如 live.douyin.com、space.bilibili.com）
+        # → 只支持单个视频
         if _is_subdomain_of_known_handler(host):
             raise VidLensError(
                 ErrorCode.UNSUPPORTED_URL,
@@ -145,7 +143,7 @@ def parse_input(text: str) -> ResolvedLink:
     if first_unknown_url is not None:
         raise VidLensError(
             ErrorCode.UNSUPPORTED_URL,
-            "该链接所属平台暂不支持，目前仅支持 YouTube、X（Twitter）和抖音视频。",
+            "该链接所属平台暂不支持，目前仅支持 YouTube、X（Twitter）、抖音和 B 站视频。",
         )
 
     # 不应到达，但防御性处理

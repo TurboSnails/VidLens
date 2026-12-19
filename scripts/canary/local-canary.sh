@@ -40,7 +40,7 @@ notify() {
     false
   else
     uv sync --locked --quiet &&
-      VIDLENS_CANARY_STRICT_YOUTUBE=1 uv run pytest -m "network or slow" tests/canary -v -rs -p no:cacheprovider
+      VIDLENS_CANARY_STRICT_YOUTUBE=1 VIDLENS_CANARY_STRICT_BILIBILI=1 uv run pytest -m "network or slow" tests/canary -v -rs -p no:cacheprovider
   fi
 } >"$LOG" 2>&1
 status=$?
