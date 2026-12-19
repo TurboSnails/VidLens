@@ -116,6 +116,14 @@ domains 包括 `bilibili.com`、`www.bilibili.com`、`m.bilibili.com`、`b23.tv`
 
 GitHub 托管机器在海外，B 站可能对数据中心 IP 限流（412）或限制地区。先在 PR 巡检中验证；如果托管机器上稳定失败，参照 YouTube 人机验证的处理办法：CI 上记为跳过并写明原因，本机巡检严格判失败，同时改 maintenance-automation 规范里对应的场景，然后再合并。
 
+**实测结果（PR #18，canary run 50494679124）**：ubuntu 与 macOS 托管机器都在第一次请求视频页时收到 `HTTP Error 412: Precondition Failed`。这说明是限流，不是代码问题。同一次运行里抖音、X 都通过。所以启用降级方案：
+
+- `tests/canary/test_canary.py::_bilibili_download` 遇到限流（`DOWNLOAD_FAILED` 且说明含「频繁」）时，按 0、15、45 秒的间隔共尝试 3 次，仍失败就记为 skip 并写明原因。
+- 本机巡检脚本设置 `VIDLENS_CANARY_STRICT_BILIBILI=1`，这时同样的情况判为失败。
+- 限流以外的错误照常判失败。
+- maintenance-automation 规范同步：新增「B 站限流」「本机 B 站限流」两个场景，「本机定时巡检」需求改为对 B 站同样严格。
+- 离线单测：`tests/canary/test_canary_logic.py` 覆盖默认跳过、严格模式失败、其他错误不跳过三种情况。
+
 ## D9 安全
 
 - 识别阶段不联网，只有通过 D3 白名单的链接才会进入提取器。
