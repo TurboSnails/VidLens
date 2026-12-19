@@ -43,7 +43,7 @@
     - 上传伪装成 mp3 的文本文件，确认被拒。
   - 证据：截图存 `evidence/`。
   - 依赖：3.1。
-- [ ] 3.3 [infra] CI（push 与 PR）通过。
+- [x] 3.3 [infra] CI（push 与 PR）通过。
   - 依赖：3.1。
 - [x] 3.4 [infra] 独立审查：Reviewer 不能是 Implementer，按 Spec 和 Standards 两个方面审查；有问题修复后复审，最后写 `verification.md`。
   - 依赖：3.2。
