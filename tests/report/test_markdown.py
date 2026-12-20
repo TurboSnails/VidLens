@@ -1,7 +1,7 @@
 """测试 report/markdown.py：Markdown 文档生成。
 
 Spec 场景覆盖：
-- 头部内容：包含平台、作者、时长、原链接、分析时间、类型判定（置信度%）、建议结论
+- 头部内容：包含平台、作者、时长、原链接、分析时间、分析模型、类型判定（置信度%）、建议结论
 - 内容型文档结构：按顺序出现各节标题，缺少内容的节显示「（无）」
 - 截图紧跟要点：要点引用 F03 → 要点下方有 F03 图片，说明带时间戳
 - YouTube 时间戳：83s → [01:23](url?t=83s)
@@ -12,6 +12,7 @@ Spec 场景覆盖：
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -163,7 +164,9 @@ class TestHeaderContent:
         """Spec 场景：头部内容 —— 生成项目型文档，头部包含全部字段。"""
         meta = _youtube_meta(title="我的产品")
         analysis = _project_video_analysis()
-        md = render_markdown(meta, _simple_transcript(), [], analysis, _analyzed_at())
+        md = render_markdown(
+            meta, _simple_transcript(), [], analysis, _analyzed_at(), "Gemini（gemini-x）"
+        )
 
         assert "# 我的产品" in md, "标题应为一级标题"
         assert "YouTube" in md, "平台名"
@@ -171,6 +174,7 @@ class TestHeaderContent:
         assert "05:00" in md, "时长 300s = 05:00"
         assert "https://www.youtube.com/watch?v=abc123" in md, "原链接"
         assert "2024-06-15 14:30" in md, "分析时间"
+        assert "- **分析模型**：Gemini（gemini-x）" in md, "分析模型"
         assert "项目型" in md, "类型名"
         assert "87%" in md, "置信度 0.87 → 87%"
         assert "可作为新项目参考" in md, "建议结论"
@@ -553,3 +557,71 @@ class TestMarkdownHtmlRendering:
         assert img_paragraphs, "应至少有一个包含 <img> 的 <p> 段落"
         for p in img_paragraphs:
             assert "<em>" not in p, f"图片段落不应包含说明文字（<em>）：{p[:200]}"
+
+
+# ── 分析时间时区与分析模型（fix-report-time-and-model）────────────────────
+
+
+@pytest.fixture
+def dubai_tz(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """把本机时区固定为 UTC+4（无夏令时），测试结束后恢复。"""
+    import time
+
+    monkeypatch.setenv("TZ", "Asia/Dubai")
+    time.tzset()
+    yield
+    # 先恢复 TZ 再 tzset，后续测试才回到原时区（pytest 之后再 undo 一次无副作用）
+    monkeypatch.undo()
+    time.tzset()
+
+
+class TestAnalyzedAtAndModel:
+    def test_aware_time_converted_to_local(self, dubai_tz: None) -> None:
+        """Scenario: 分析时间用本机时区：UTC 14:55 → 本机 18:55"""
+        from datetime import UTC
+
+        at = datetime(2026, 12, 19, 14, 55, tzinfo=UTC)
+        md = render_markdown(
+            _youtube_meta(), _simple_transcript(), [], _project_video_analysis(), at
+        )
+        assert "- **分析时间**：2026-12-19 18:55" in md
+        assert "14:55" not in md
+
+    def test_naive_time_unchanged(self) -> None:
+        md = render_markdown(
+            _youtube_meta(), _simple_transcript(), [], _project_video_analysis(), _analyzed_at()
+        )
+        assert "- **分析时间**：2024-06-15 14:30" in md
+
+    def test_analyzed_by_line(self) -> None:
+        """Scenario: 头部写明分析模型，位于分析时间之后"""
+        md = render_markdown(
+            _youtube_meta(),
+            _simple_transcript(),
+            [],
+            _project_video_analysis(),
+            _analyzed_at(),
+            analyzed_by="Gemini（gemini-3.8-flash）",
+        )
+        lines = md.splitlines()
+        i = lines.index("- **分析时间**：2024-06-15 14:30")
+        assert lines[i + 1] == "- **分析模型**：Gemini（gemini-3.8-flash）"
+
+    def test_no_analyzed_by_no_line(self) -> None:
+        md = render_markdown(
+            _youtube_meta(), _simple_transcript(), [], _project_video_analysis(), _analyzed_at()
+        )
+        assert "分析模型" not in md
+
+    def test_analyzed_by_newlines_collapsed(self) -> None:
+        """模型名中的换行被折叠，不能在头部插入新的标题行。"""
+        md = render_markdown(
+            _youtube_meta(),
+            _simple_transcript(),
+            [],
+            _project_video_analysis(),
+            _analyzed_at(),
+            "Codex（x\n## 注入）",
+        )
+        assert "- **分析模型**：Codex（x ## 注入）" in md
+        assert "\n## 注入" not in md

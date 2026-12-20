@@ -88,8 +88,11 @@ class ReportRenderer(Protocol):
         analysis: VideoAnalysis,
         job_dir: Path,
         analyzed_at: datetime,
+        analyzed_by: str | None = None,
     ) -> Path:
-        """写出 job_dir/report/report.md 与 job_dir/report/images/，返回 report.md 路径。"""
+        """写出 job_dir/report/report.md 与 job_dir/report/images/，返回 report.md 路径。
+
+        analyzed_by：分析模型显示名（如「Gemini（gemini-3.8-flash）」），None 时不写。"""
         ...
 
 

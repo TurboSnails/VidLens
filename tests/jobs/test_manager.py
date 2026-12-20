@@ -252,9 +252,13 @@ def test_cancel_job_in_pickup_window_does_not_run(settings: Settings, store: Job
             super().run(job, store_ref, cancel)
 
     class CountingRenderer(FakeReportRenderer):
-        def render(self, meta, transcript, frames, analysis, job_dir, analyzed_at):  # type: ignore[override]
+        def render(
+            self, meta, transcript, frames, analysis, job_dir, analyzed_at, analyzed_by=None
+        ):  # type: ignore[override]
             render_count[0] += 1
-            return super().render(meta, transcript, frames, analysis, job_dir, analyzed_at)
+            return super().render(
+                meta, transcript, frames, analysis, job_dir, analyzed_at, analyzed_by
+            )
 
     gated = GatedPipeline(
         settings=settings,
@@ -307,11 +311,15 @@ def test_cancel_retry_executes_exactly_once(settings: Settings, store: JobStore)
     allow_first = threading.Event()
 
     class CountingRenderer(FakeReportRenderer):
-        def render(self, meta, transcript, frames, analysis, job_dir, analyzed_at):  # type: ignore[override]
+        def render(
+            self, meta, transcript, frames, analysis, job_dir, analyzed_at, analyzed_by=None
+        ):  # type: ignore[override]
             # 只统计 j2 的 render 调用
             if j2_id_holder and job_dir.name == j2_id_holder[0]:
                 j2_render_count[0] += 1
-            return super().render(meta, transcript, frames, analysis, job_dir, analyzed_at)
+            return super().render(
+                meta, transcript, frames, analysis, job_dir, analyzed_at, analyzed_by
+            )
 
     class SlowOnce(FakeVideoSource):
         _first = True
