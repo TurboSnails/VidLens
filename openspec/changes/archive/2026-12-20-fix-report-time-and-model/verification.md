@@ -41,4 +41,4 @@
 
 ## CI
 
-待推送后补充。
+PR #24，提交 `c65420c`：workflow `ci` 两次运行（push 与 pull_request）均成功，run 50595461494、50595465562；ubuntu-latest 与 macos-latest 的 check 任务全部 success。合并为 `1f5e5e4`。
