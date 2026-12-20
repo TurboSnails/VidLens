@@ -71,9 +71,11 @@ class _Recorder:
                 transcript: Transcript,
                 frames: list[Frame],
                 job_dir: Path,
+                *,
+                cancel: CancelToken | None = None,
             ) -> VideoAnalysis:
                 recorder.calls.append(name)
-                return inner.analyze(meta, transcript, frames, job_dir)
+                return inner.analyze(meta, transcript, frames, job_dir, cancel=cancel)
 
         return _Named()
 
@@ -212,9 +214,11 @@ def test_stage_message_names_provider(settings: Settings, store: JobStore) -> No
             transcript: Transcript,
             frames: list[Frame],
             job_dir: Path,
+            *,
+            cancel: CancelToken | None = None,
         ) -> VideoAnalysis:
             seen.append(store.get(job_dir.name).stage_message)
-            return FakeAnalyzer().analyze(meta, transcript, frames, job_dir)
+            return FakeAnalyzer().analyze(meta, transcript, frames, job_dir, cancel=cancel)
 
     pipeline = Pipeline(
         settings=settings,

@@ -17,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,8 +30,8 @@ from vidlens.analysis.prompt import build_system_prompt, build_user_content
 from vidlens.analysis.schema_util import strict_json_schema
 from vidlens.analysis_schema import VideoAnalysis
 from vidlens.config import Settings
-from vidlens.errors import ErrorCode, VidLensError
-from vidlens.models import Frame, Transcript, VideoMeta
+from vidlens.errors import ErrorCode, JobCancelled, VidLensError
+from vidlens.models import CancelToken, Frame, Transcript, VideoMeta
 
 logger = logging.getLogger(__name__)
 
@@ -63,31 +64,62 @@ class CodexRun:
     stderr: str
 
 
-# runner(args, stdin, env, timeout_s) -> CodexRun；超时抛 subprocess.TimeoutExpired，
-# 找不到可执行文件抛 FileNotFoundError。测试注入替身。
-CodexRunner = Callable[[list[str], str, dict[str, str], float], CodexRun]
+# runner(args, stdin, env, timeout_s, cancel) -> CodexRun；超时抛 subprocess.TimeoutExpired，
+# 取消抛 JobCancelled，找不到可执行文件抛 FileNotFoundError。测试注入替身。
+CodexRunner = Callable[[list[str], str, dict[str, str], float, CancelToken | None], CodexRun]
+
+# 等待子进程时检查取消与超时的间隔（秒）
+_POLL_S = 0.2
 
 
-def run_subprocess(args: list[str], stdin: str, env: dict[str, str], timeout_s: float) -> CodexRun:
-    """运行 codex；超时时结束整个进程组（codex 会再启动子进程）。"""
-    proc = subprocess.Popen(
-        args,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        start_new_session=True,
-    )
-    try:
-        out, err = proc.communicate(stdin, timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
-        raise
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    """结束整个进程组（codex 会再启动子进程），并回收子进程。"""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+
+
+def run_subprocess(
+    args: list[str],
+    stdin: str,
+    env: dict[str, str],
+    timeout_s: float,
+    cancel: CancelToken | None,
+) -> CodexRun:
+    """运行 codex，可被取消（design D3）。
+
+    标准输入、输出、错误都用临时文件而非管道：等待期间不必读写管道，长提示词也不会
+    卡在管道缓冲区。超时抛 TimeoutExpired，取消抛 JobCancelled，两者都先结束进程组。
+    """
+    if cancel is not None:
+        cancel.raise_if_cancelled()
+    with (
+        tempfile.TemporaryFile() as fin,
+        tempfile.TemporaryFile() as fout,
+        tempfile.TemporaryFile() as ferr,
+    ):
+        fin.write(stdin.encode("utf-8"))
+        fin.seek(0)
+        proc = subprocess.Popen(
+            args, stdin=fin, stdout=fout, stderr=ferr, env=env, start_new_session=True
+        )
+        deadline = time.monotonic() + timeout_s
+        while True:
+            try:
+                proc.wait(timeout=_POLL_S)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if cancel is not None and cancel.cancelled:
+                _kill_group(proc)
+                raise JobCancelled()
+            if time.monotonic() >= deadline:
+                _kill_group(proc)
+                raise subprocess.TimeoutExpired(args, timeout_s)
+        fout.seek(0)
+        ferr.seek(0)
+        out = fout.read().decode("utf-8", errors="replace")
+        err = ferr.read().decode("utf-8", errors="replace")
     return CodexRun(proc.returncode, out, err)
 
 
@@ -171,6 +203,8 @@ class CodexAnalyzer:
         transcript: Transcript,
         frames: list[Frame],
         job_dir: Path,
+        *,
+        cancel: CancelToken | None = None,
     ) -> VideoAnalysis:
         codex_bin = self.find_bin()
         if codex_bin is None:
@@ -243,9 +277,12 @@ class CodexAnalyzer:
                 len(images),
             )
             try:
-                run = self._runner(args, prompt, env, float(timeout_s))
+                run = self._runner(args, prompt, env, float(timeout_s), cancel)
             except FileNotFoundError as e:
                 raise VidLensError(ErrorCode.LLM_NOT_CONFIGURED, _NOT_FOUND_MSG) from e
+            except JobCancelled:
+                logger.info("任务已取消，Codex 进程已结束")
+                raise
             except subprocess.TimeoutExpired as e:
                 logger.warning("Codex 超时：%d 秒", timeout_s)
                 raise VidLensError(

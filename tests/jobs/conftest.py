@@ -120,6 +120,8 @@ class FakeAnalyzer:
         transcript: Transcript,
         frames: list[Frame],
         job_dir: Path,
+        *,
+        cancel: CancelToken | None = None,
     ) -> VideoAnalysis:
         if self._raise_error is not None:
             raise self._raise_error

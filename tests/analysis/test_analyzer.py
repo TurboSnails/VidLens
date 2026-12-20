@@ -868,3 +868,39 @@ class TestAPIErrorMessages:
         assert "organization_on_hold" in text
         assert "req_logged" in text
         assert "400" in text
+
+
+class TestCancel:
+    """cancel-analysis：已取消时不发请求；未取消时行为不变。"""
+
+    def test_cancelled_before_request(self, tmp_path: Path) -> None:
+        from vidlens.errors import JobCancelled
+        from vidlens.models import CancelToken
+
+        created: list[object] = []
+
+        def factory() -> object:
+            created.append(1)
+            return _FakeClient(_FakeResponse(video_analysis=_make_content_response()))
+
+        analyzer = ClaudeAnalyzer(settings=_make_settings(), client_factory=factory)
+        token = CancelToken()
+        token.cancel()
+        with pytest.raises(JobCancelled):
+            analyzer.analyze(
+                _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path, cancel=token
+            )
+        assert created == [], "已取消时不应创建客户端或发请求"
+
+    def test_not_cancelled_runs(self, tmp_path: Path) -> None:
+        from vidlens.models import CancelToken
+
+        analyzer = _analyzer(_FakeResponse(video_analysis=_make_content_response()))
+        out = analyzer.analyze(
+            _make_meta(),
+            _make_transcript(),
+            _make_frames(1, tmp_path),
+            tmp_path,
+            cancel=CancelToken(),
+        )
+        assert out.summary

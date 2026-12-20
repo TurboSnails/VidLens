@@ -393,7 +393,7 @@ class _CountingAnalyzer(FakeAnalyzer):
         self.calls = 0
         self.frames_seen: list[list[Frame]] = []
 
-    def analyze(self, meta, transcript, frames, job_dir):  # type: ignore[no-untyped-def]
+    def analyze(self, meta, transcript, frames, job_dir, *, cancel=None):  # type: ignore[no-untyped-def]
         self.calls += 1
         self.frames_seen.append(frames)
         return super().analyze(meta, transcript, frames, job_dir)

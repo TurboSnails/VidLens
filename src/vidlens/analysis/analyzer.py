@@ -21,7 +21,7 @@ from vidlens.analysis.prompt import build_system_prompt, build_user_content
 from vidlens.analysis_schema import VideoAnalysis
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, VidLensError
-from vidlens.models import Frame, Transcript, VideoMeta
+from vidlens.models import CancelToken, Frame, Transcript, VideoMeta
 
 logger = logging.getLogger(__name__)
 
@@ -149,8 +149,15 @@ class ClaudeAnalyzer:
         transcript: Transcript,
         frames: list[Frame],
         job_dir: Path,
+        *,
+        cancel: CancelToken | None = None,
     ) -> VideoAnalysis:
-        """调用 Claude 分析视频内容，返回经后处理的 VideoAnalysis。"""
+        """调用 Claude 分析视频内容，返回经后处理的 VideoAnalysis。
+
+        请求发出后无法撤回：中途取消由流水线放弃等待（cancel-analysis design D4）。
+        """
+        if cancel is not None:
+            cancel.raise_if_cancelled()
         client = self._get_client()
 
         system = build_system_prompt()

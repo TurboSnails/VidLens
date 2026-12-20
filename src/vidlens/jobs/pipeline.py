@@ -6,20 +6,24 @@ import traceback
 from collections.abc import Mapping
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
+from vidlens.analysis_schema import VideoAnalysis
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, JobCancelled, VidLensError
 from vidlens.models import (
     LLM_PROVIDER_NAMES,
     CancelToken,
     DownloadedMedia,
+    Frame,
     Job,
     JobStage,
     JobStatus,
     LlmProvider,
     StageTiming,
     Transcript,
+    VideoMeta,
 )
 from vidlens.stages import (
     Analyzer,
@@ -59,6 +63,50 @@ def _analysis_label(provider: LlmProvider, settings: Settings) -> str:
         LlmProvider.CLAUDE: settings.model,
     }[provider]
     return f"{name}（{model}）" if model else name
+
+
+# 分析在后台线程中运行时，主流程检查取消的间隔（秒）
+_CANCEL_POLL_S = 0.2
+
+
+def _run_analysis(
+    analyzer: Analyzer,
+    meta: VideoMeta,
+    transcript: Transcript,
+    frames: list[Frame],
+    job_dir: Path,
+    cancel: CancelToken,
+    job_id: str,
+) -> VideoAnalysis:
+    """在守护线程中调用分析器，主流程轮询取消（design D2）。
+
+    取消时立即抛 JobCancelled，不再等待该线程：Claude / Gemini 已发出的请求无法撤回，
+    线程稍后结束时结果或异常留在本函数的局部容器里被丢弃。不用 ThreadPoolExecutor，
+    因为它在 shutdown 与解释器退出时会等待线程结束。
+    """
+    done = threading.Event()
+    box: dict[str, Any] = {}
+
+    def _target() -> None:
+        try:
+            box["result"] = analyzer.analyze(meta, transcript, frames, job_dir, cancel=cancel)
+        except Exception as exc:  # 包括 JobCancelled，交给主流程处理
+            box["error"] = exc
+        finally:
+            done.set()
+            if cancel.cancelled and "error" in box:
+                logger.debug("已放弃的分析调用结束：%r", box["error"])
+
+    worker = threading.Thread(target=_target, daemon=True, name=f"vidlens-analyze-{job_id}")
+    worker.start()
+    while not done.wait(_CANCEL_POLL_S):
+        cancel.raise_if_cancelled()
+    # 完成与取消可能同时发生：结果写盘前再确认一次
+    cancel.raise_if_cancelled()
+    if "error" in box:
+        raise box["error"]
+    result: VideoAnalysis = box["result"]
+    return result
 
 
 class Pipeline:
@@ -341,7 +389,9 @@ class Pipeline:
             analysis_path = job_dir / "analysis.json"
 
             analyzed_at = datetime.now(UTC)
-            analysis = analyzer.analyze(meta, transcript, frame_list, job_dir)
+            analysis = _run_analysis(
+                analyzer, meta, transcript, frame_list, job_dir, cancel, job.id
+            )
             analysis_path.write_text(analysis.model_dump_json(indent=2), encoding="utf-8")
 
             finish_stage(JobStage.ANALYZING)

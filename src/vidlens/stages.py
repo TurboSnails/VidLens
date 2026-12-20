@@ -74,8 +74,13 @@ class Analyzer(Protocol):
         transcript: Transcript,
         frames: list[Frame],
         job_dir: Path,
+        *,
+        cancel: CancelToken | None = None,
     ) -> VideoAnalysis:
-        """调用多模态模型并完成结果校验与后处理；失败抛 VidLensError。"""
+        """调用多模态模型并完成结果校验与后处理；失败抛 VidLensError。
+
+        cancel 为任务的取消令牌：能中断的实现（如 Codex 子进程）在取消时结束调用并抛
+        JobCancelled；不能中断的实现至少在发请求前检查一次。不得写入 job_dir。"""
         ...
 
 

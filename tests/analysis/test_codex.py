@@ -12,7 +12,10 @@ Spec 场景覆盖（content-analysis「Codex 分析」）：
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -26,8 +29,8 @@ from tests.analysis.test_analyzer import (
 from vidlens.analysis.codex import CodexAnalyzer, CodexRun, run_subprocess
 from vidlens.analysis_schema import VideoAnalysis
 from vidlens.config import Settings
-from vidlens.errors import ErrorCode, VidLensError
-from vidlens.models import Transcript, TranscriptSegment, TranscriptSource
+from vidlens.errors import ErrorCode, JobCancelled, VidLensError
+from vidlens.models import CancelToken, Transcript, TranscriptSegment, TranscriptSource
 
 
 class _Runner:
@@ -50,16 +53,25 @@ class _Runner:
         self.images: list[bytes] = []
         self.work_dir_entries: list[str] = []
         self.schema: dict[str, object] = {}
+        self.cancel: CancelToken | None = None
+        self.work_dir: Path | None = None
 
     def __call__(
-        self, args: list[str], stdin: str, env: dict[str, str], timeout_s: float
+        self,
+        args: list[str],
+        stdin: str,
+        env: dict[str, str],
+        timeout_s: float,
+        cancel: CancelToken | None,
     ) -> CodexRun:
         self.args, self.stdin, self.env, self.timeout = args, stdin, env, timeout_s
+        self.cancel = cancel
         # 在临时目录被删除前记下附图内容、工作目录与 schema
         self.images = [
             Path(a.removeprefix("--image=")).read_bytes() for a in args if a.startswith("--image=")
         ]
         work = Path(args[args.index("-C") + 1])
+        self.work_dir = work
         self.work_dir_entries = sorted(p.name for p in work.iterdir())
         self.schema = json.loads(Path(args[args.index("--output-schema") + 1]).read_text())
         if self.exc is not None:
@@ -73,10 +85,16 @@ def _settings(**kw: object) -> Settings:
     return Settings(codex_bin="/opt/tools/codex", **kw)
 
 
-def _analyze(tmp_path: Path, runner: _Runner, n_frames: int = 2, **kw: object) -> VideoAnalysis:
+def _analyze(
+    tmp_path: Path,
+    runner: _Runner,
+    n_frames: int = 2,
+    cancel: CancelToken | None = None,
+    **kw: object,
+) -> VideoAnalysis:
     frames = _make_frames(n_frames, tmp_path)
     analyzer = CodexAnalyzer(_settings(**kw), runner=runner)
-    return analyzer.analyze(_make_meta(), _make_transcript(), frames, tmp_path)
+    return analyzer.analyze(_make_meta(), _make_transcript(), frames, tmp_path, cancel=cancel)
 
 
 def _ok_output() -> str:
@@ -274,11 +292,89 @@ class TestFailures:
 # ── 真实子进程（不依赖 codex） ───────────────────────────────────────────────
 
 
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _wait_dead(pid: int, timeout: float = 2.0) -> bool:
+    """孙进程被结束后由 init 回收，给一点时间。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _alive(pid):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _sleeper(pid_file: Path) -> list[str]:
+    """sh 再启动一个 sleep 孙进程，并把孙进程 pid 写入文件。"""
+    return ["/bin/sh", "-c", f"sleep 30 & echo $! > {pid_file}; wait"]
+
+
+def _read_pid(pid_file: Path) -> int:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        text = pid_file.read_text().strip() if pid_file.exists() else ""
+        if text:
+            return int(text)
+        time.sleep(0.02)
+    raise AssertionError("孙进程未启动")
+
+
 class TestRunSubprocess:
     def test_runs_and_captures(self) -> None:
-        run = run_subprocess(["/bin/sh", "-c", "cat; echo err >&2; exit 3"], "hello", {}, 10)
+        run = run_subprocess(["/bin/sh", "-c", "cat; echo err >&2; exit 3"], "hello", {}, 10, None)
         assert run == CodexRun(3, "hello", "err\n")
 
-    def test_timeout_kills_process_group(self) -> None:
+    def test_long_stdin_passed_through(self) -> None:
+        """长提示词（>1 MB）经标准输入完整传入，不会卡在管道缓冲区。"""
+        text = "视" * 400_000  # UTF-8 约 1.2 MB
+        run = run_subprocess(["/bin/sh", "-c", "wc -c"], text, {}, 10, CancelToken())
+        assert int(run.stdout.strip()) == len(text.encode("utf-8"))
+
+    def test_timeout_kills_process_group(self, tmp_path: Path) -> None:
+        pid_file = tmp_path / "pid"
+        start = time.monotonic()
         with pytest.raises(subprocess.TimeoutExpired):
-            run_subprocess(["/bin/sh", "-c", "sleep 30 & wait"], "", {}, 0.5)
+            run_subprocess(_sleeper(pid_file), "", {}, 0.5, CancelToken())
+        assert time.monotonic() - start < 2.0
+        assert _wait_dead(_read_pid(pid_file)), "超时后孙进程应被结束"
+
+    def test_cancel_kills_process_group(self, tmp_path: Path) -> None:
+        """Scenario: 取消时结束 Codex —— 子进程与孙进程都被结束。"""
+        pid_file = tmp_path / "pid"
+        token = CancelToken()
+        threading.Timer(0.3, token.cancel).start()
+        start = time.monotonic()
+        with pytest.raises(JobCancelled):
+            run_subprocess(_sleeper(pid_file), "", {}, 30, token)
+        assert time.monotonic() - start < 2.0
+        assert _wait_dead(_read_pid(pid_file)), "取消后孙进程应被结束"
+
+    def test_already_cancelled_does_not_start(self, tmp_path: Path) -> None:
+        token = CancelToken()
+        token.cancel()
+        marker = tmp_path / "ran"
+        with pytest.raises(JobCancelled):
+            run_subprocess(["/bin/sh", "-c", f"touch {marker}"], "", {}, 10, token)
+        assert not marker.exists()
+
+
+class TestCancel:
+    def test_cancel_token_passed_to_runner(self, tmp_path: Path) -> None:
+        runner = _Runner(output=_ok_output())
+        token = CancelToken()
+        _analyze(tmp_path, runner, cancel=token)
+        assert runner.cancel is token
+
+    def test_cancelled_run_raises_job_cancelled_and_cleans_tmp(self, tmp_path: Path) -> None:
+        """取消不是失败：抛 JobCancelled（不是 LLM_ERROR），临时目录被删除。"""
+        runner = _Runner(exc=JobCancelled())
+        with pytest.raises(JobCancelled):
+            _analyze(tmp_path, runner, cancel=CancelToken())
+        assert runner.work_dir is not None
+        assert not runner.work_dir.parent.exists()
