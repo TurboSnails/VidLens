@@ -59,4 +59,9 @@
 
 ## CI
 
-待推送后补充。
+PR #28，提交 `f7516df`：
+- workflow `ci`（push 50604733036、pull_request 50604750456）：ubuntu-latest 与 macos-latest 的 check 全部 success。
+- workflow `canary`（50604750442）：首次 ubuntu-latest 失败，原因是 YouTube 对 GitHub 运行器返回「Failed to extract any player response」（不在已归类的人机验证之列），与本变更无关；重跑失败任务后 success。两个平台的 `test_asr_silent_video_produces_empty_transcript`（真实模型走批量识别）通过；YouTube 用例因人机验证跳过。
+- 本机（家用网络）运行 `tests/canary/test_canary.py -k speech`：真实下载 YouTube 视频并批量识别，1 passed。
+
+合并为 `8eead9b`。
