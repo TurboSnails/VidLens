@@ -15,6 +15,7 @@ dependencies = [
     "httpx2>=2.18",
     "imagehash>=4.3",
     "markdown-it-py>=3.0",
+    "opencc>=1.4.2",
     "pillow>=11.0",
     "pydantic>=2.9",
     "uvicorn>=0.32",
@@ -54,7 +55,7 @@ files = ["src"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["yt_dlp.*", "faster_whisper.*", "imagehash.*"]
+module = ["yt_dlp.*", "faster_whisper.*", "imagehash.*", "opencc.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

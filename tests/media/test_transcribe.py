@@ -423,3 +423,42 @@ class TestBatchedAsr:
         assert first.source == TranscriptSource.ASR
         assert created == [("small", {"device": "auto", "compute_type": "int8"})], "模型只加载一次"
         assert inner.calls == [_ASR_OPTIONS, _ASR_OPTIONS]
+
+
+# ---------------------------------------------------------------------------
+# 场景：中文统一为简体（simplified-chinese-transcript）
+# ---------------------------------------------------------------------------
+
+
+class TestSimplifiedChinese:
+    def test_asr_traditional_converted(self, tmp_path: Path) -> None:
+        """Scenario: 语音识别输出繁体 —— 分段转简体，语言仍为 zh。"""
+        fake = _FakeWhisperModel(
+            [_FakeSegment(0.0, 2.0, "你要設定好你自己的感覺跟目標")], language="zh"
+        )
+        t = MediaTranscriber(Settings(), model_factory=lambda _: fake, audio_probe=_has_audio_true)
+        result = t.transcribe(_make_media(tmp_path / "video.mp4"), _noop_progress, CancelToken())
+        assert result.language == "zh"
+        assert [s.text for s in result.segments] == ["你要设定好你自己的感觉跟目标"]
+
+    def test_traditional_subtitle_converted(self, tmp_path: Path) -> None:
+        """Scenario: 繁体字幕 —— 来源 subtitle，分段为简体，语言记录 zh-Hant。"""
+        sub = tmp_path / "video.zh-Hant.vtt"
+        sub.write_text(
+            "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n這裡是臺北的軟體公司\n",
+            encoding="utf-8",
+        )
+        t = MediaTranscriber(Settings())
+        result = t.transcribe(
+            _make_media(tmp_path / "video.mp4", [sub]), _noop_progress, CancelToken()
+        )
+        assert result.source == TranscriptSource.SUBTITLE
+        assert result.language == "zh-Hant"
+        assert [s.text for s in result.segments] == ["这里是台北的软体公司"]
+
+    def test_non_chinese_unchanged(self, tmp_path: Path) -> None:
+        """Scenario: 非中文不转换"""
+        fake = _FakeWhisperModel([_FakeSegment(0.0, 2.0, "Taipei 臺北 trip")], language="en")
+        t = MediaTranscriber(Settings(), model_factory=lambda _: fake, audio_probe=_has_audio_true)
+        result = t.transcribe(_make_media(tmp_path / "video.mp4"), _noop_progress, CancelToken())
+        assert [s.text for s in result.segments] == ["Taipei 臺北 trip"]
