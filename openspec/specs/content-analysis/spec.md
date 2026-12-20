@@ -130,7 +130,7 @@
 - **THEN** 错误码 `ANALYSIS_INCOMPLETE`
 
 ### Requirement: Codex 分析
-选用 `codex` 时，系统 SHALL 调用本机 `codex exec`：以附图形式传入全部截图，按顺序与截图标注对应；用 `--output-schema` 约束输出为 `VideoAnalysis` 结构。转写和截图来自不可信的视频，因此 Codex SHALL 以最小权限运行：只读沙箱、空的临时工作目录、不保存会话、不加载用户的 Codex 配置；提示词要求不运行命令、不读取文件。找不到命令或未登录时，错误码 SHALL 为 `LLM_NOT_CONFIGURED`；超时与其他失败 SHALL 为 `LLM_ERROR`，说明附上 Codex 返回的原因。
+选用 `codex` 时，系统 SHALL 调用本机 `codex exec`：以附图形式传入全部截图，按顺序与截图标注对应；用 `--output-schema` 约束输出为 `VideoAnalysis` 结构。转写和截图来自不可信的视频，因此 Codex SHALL 以最小权限运行：只读沙箱、空的临时工作目录、不保存会话、不加载用户的 Codex 配置；提示词要求不运行命令、不读取文件。找不到命令或未登录时，错误码 SHALL 为 `LLM_NOT_CONFIGURED`；超时与其他失败 SHALL 为 `LLM_ERROR`，说明附上 Codex 返回的原因。任务被取消或服务停止时，系统 SHALL 立即结束 `codex exec` 及其全部子进程，并删除临时工作目录。
 
 #### Scenario: 构造 Codex 调用
 - **WHEN** 任务有 2 张截图
@@ -159,3 +159,7 @@
 #### Scenario: Codex 输出不合结构
 - **WHEN** `codex exec` 成功结束，但没有输出文件，或输出不符合 `VideoAnalysis` 结构
 - **THEN** 错误码 `ANALYSIS_INCOMPLETE`
+
+#### Scenario: 取消时结束 Codex
+- **WHEN** `codex exec` 正在运行，任务被取消
+- **THEN** 约 1 秒内 `codex exec` 及其子进程被结束，临时工作目录被删除，任务结束为 `cancelled` 而非 `LLM_ERROR`
