@@ -27,7 +27,7 @@ from vidlens.analysis.schema_util import strict_json_schema
 from vidlens.analysis_schema import VideoAnalysis
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, VidLensError
-from vidlens.models import Frame, Transcript, VideoMeta
+from vidlens.models import CancelToken, Frame, Transcript, VideoMeta
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +124,12 @@ class GeminiAnalyzer:
         transcript: Transcript,
         frames: list[Frame],
         job_dir: Path,
+        *,
+        cancel: CancelToken | None = None,
     ) -> VideoAnalysis:
+        # 请求发出后无法撤回：中途取消由流水线放弃等待（cancel-analysis design D4）
+        if cancel is not None:
+            cancel.raise_if_cancelled()
         try:
             client = self._client_factory()
         except ValueError as e:

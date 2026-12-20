@@ -218,3 +218,36 @@ class TestFailures:
         err = _fail(tmp_path, _client_error(429, "quota"))
         assert "AIza" not in err.message
         assert all("AIza" not in r.getMessage() for r in caplog.records)
+
+
+class TestCancel:
+    """cancel-analysis：已取消时不发请求；未取消时行为不变。"""
+
+    def test_cancelled_before_request(self, tmp_path: Path) -> None:
+        from vidlens.errors import JobCancelled
+        from vidlens.models import CancelToken
+
+        client = _Client(_ok())
+        analyzer = GeminiAnalyzer(Settings(), client_factory=lambda: client)
+        token = CancelToken()
+        token.cancel()
+        with pytest.raises(JobCancelled):
+            analyzer.analyze(
+                _make_meta(), _make_transcript(), _make_frames(1, tmp_path), tmp_path, cancel=token
+            )
+        assert client.models.calls == []
+
+    def test_not_cancelled_runs(self, tmp_path: Path) -> None:
+        from vidlens.models import CancelToken
+
+        client = _Client(_ok())
+        analyzer = GeminiAnalyzer(Settings(), client_factory=lambda: client)
+        out = analyzer.analyze(
+            _make_meta(),
+            _make_transcript(),
+            _make_frames(1, tmp_path),
+            tmp_path,
+            cancel=CancelToken(),
+        )
+        assert out.summary
+        assert len(client.models.calls) == 1
