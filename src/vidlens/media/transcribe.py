@@ -12,6 +12,7 @@ from typing import Any
 
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, JobCancelled, VidLensError
+from vidlens.media.chinese import is_chinese, to_simplified
 from vidlens.media.subtitles import parse_vtt
 from vidlens.models import (
     CancelToken,
@@ -47,6 +48,16 @@ def _extract_language_from_vtt_path(path: Path) -> str | None:
     if len(parts) == 2:
         return parts[1]
     return None
+
+
+def _simplify(transcript: Transcript) -> Transcript:
+    """中文转写的每段文本转为简体字形；语言代码保持来源语言（simplified-chinese-transcript）。"""
+    if not is_chinese(transcript.language):
+        return transcript
+    segments = [
+        seg.model_copy(update={"text": to_simplified(seg.text)}) for seg in transcript.segments
+    ]
+    return transcript.model_copy(update={"segments": segments})
 
 
 class MediaTranscriber:
@@ -85,11 +96,11 @@ class MediaTranscriber:
         progress: ProgressCallback,
         cancel: CancelToken,
     ) -> Transcript:
-        """字幕优先；无字幕时语音识别；无语音时返回空转写。"""
+        """字幕优先；无字幕时语音识别；无语音时返回空转写。中文统一为简体。"""
         # 1. 尝试字幕
         subtitle_result = self._try_subtitles(media)
         if subtitle_result is not None:
-            return subtitle_result
+            return _simplify(subtitle_result)
 
         # 2. 检查音轨
         audio_check = self._audio_probe or self._default_audio_probe
@@ -97,7 +108,7 @@ class MediaTranscriber:
             return Transcript(source=TranscriptSource.NONE)
 
         # 3. 语音识别
-        return self._run_asr(media.video_path, progress, cancel)
+        return _simplify(self._run_asr(media.video_path, progress, cancel))
 
     # ------------------------------------------------------------------
     # 内部方法
