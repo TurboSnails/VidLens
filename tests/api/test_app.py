@@ -212,12 +212,28 @@ def test_get_nonexistent_job_returns_404(client: TestClient) -> None:
 
 
 # ── 未完成任务获取文档（spec：未完成任务获取文档）──────────────────────────
-def test_get_report_on_non_done_job_returns_409(client: TestClient) -> None:
-    """Scenario: 获取一个未完成任务的文档 → 409 INVALID_STATE"""
-    created = client.post("/api/jobs", json={"input": YT_URL}).json()
-    resp = client.get(f"/api/jobs/{created['id']}/report")
-    assert resp.status_code == 409
-    assert resp.json()["error"]["code"] == ErrorCode.INVALID_STATE
+def test_get_report_on_non_done_job_returns_409(settings: Settings, store: JobStore) -> None:
+    """Scenario: 获取一个未完成任务的文档 → 409 INVALID_STATE
+
+    分析器阻塞到断言结束，保证任务仍未完成（假流水线很快，否则可能已经 done）。
+    """
+    import threading
+
+    release = threading.Event()
+
+    class _BlockingAnalyzer(FakeAnalyzer):
+        def analyze(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            release.wait(timeout=10)
+            return super().analyze(*args, **kwargs)
+
+    with make_client(settings, store, analyzer=_BlockingAnalyzer()) as client:
+        try:
+            created = client.post("/api/jobs", json={"input": YT_URL}).json()
+            resp = client.get(f"/api/jobs/{created['id']}/report")
+            assert resp.status_code == 409
+            assert resp.json()["error"]["code"] == ErrorCode.INVALID_STATE
+        finally:
+            release.set()
 
 
 # ── 完成后获取文档 ────────────────────────────────────────────────────────

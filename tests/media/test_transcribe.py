@@ -6,6 +6,7 @@ spec 场景对照：
 - 无字幕视频 (transcription/无字幕视频)
 - 无语音 (transcription/无语音)
 - 识别中取消 (transcription/识别中取消)
+- 批量识别保留句级时间戳 (transcription/批量识别保留句级时间戳) — 断言调用参数与真实路径的包装
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import pytest
 
 from vidlens.config import Settings
 from vidlens.errors import JobCancelled, VidLensError
-from vidlens.media.transcribe import MediaTranscriber, _model_cache
+from vidlens.media.transcribe import _ASR_OPTIONS, MediaTranscriber, _model_cache
 from vidlens.models import (
     CancelToken,
     DownloadedMedia,
@@ -54,10 +55,10 @@ class _FakeWhisperModel:
         self._segments = segments
         self._language = language
         self._duration = duration
+        self.calls: list[dict[str, Any]] = []
 
-    def transcribe(
-        self, path: str, vad_filter: bool = True
-    ) -> tuple[list[_FakeSegment], _FakeInfo]:
+    def transcribe(self, path: str, **kwargs: Any) -> tuple[list[_FakeSegment], _FakeInfo]:
+        self.calls.append(kwargs)
         return self._segments, _FakeInfo(language=self._language, duration=self._duration)
 
 
@@ -68,7 +69,7 @@ class _CancellingWhisperModel:
         self._segments = segments
         self._cancel_after = cancel_after
 
-    def transcribe(self, path: str, vad_filter: bool = True) -> tuple[Any, _FakeInfo]:
+    def transcribe(self, path: str, **kwargs: Any) -> tuple[Any, _FakeInfo]:
         return self._segments, _FakeInfo()
 
 
@@ -340,7 +341,7 @@ class TestCancellation:
         seen: list[int] = []
 
         class _CancelOnSecond:
-            def transcribe(self, path: str, vad_filter: bool = True) -> Any:
+            def transcribe(self, path: str, **kwargs: Any) -> Any:
                 def gen() -> Any:
                     for i, seg in enumerate(segments):
                         seen.append(i)
@@ -365,7 +366,7 @@ class TestCancellation:
         media = _make_media(tmp_path / "video.mp4")
 
         class _YieldsOne:
-            def transcribe(self, path: str, vad_filter: bool = True) -> Any:
+            def transcribe(self, path: str, **kwargs: Any) -> Any:
                 return iter([_FakeSegment(0.0, 1.0, "hi")]), _FakeInfo()
 
         t = MediaTranscriber(
@@ -375,3 +376,50 @@ class TestCancellation:
         )
         with pytest.raises(JobCancelled):
             t.transcribe(media, _noop_progress, cancel)
+
+
+# ---------------------------------------------------------------------------
+# 场景：批量识别保留句级时间戳（speed-up-transcription）
+# ---------------------------------------------------------------------------
+
+
+class TestBatchedAsr:
+    def test_asr_call_options(self, tmp_path: Path) -> None:
+        """人声检测 + 每批 8 段 + 贪心解码 + 句级时间戳。"""
+        fake = _FakeWhisperModel([_FakeSegment(0.0, 2.0, "你好")])
+        t = MediaTranscriber(Settings(), model_factory=lambda _: fake, audio_probe=_has_audio_true)
+        t.transcribe(_make_media(tmp_path / "video.mp4"), _noop_progress, CancelToken())
+        assert fake.calls == [
+            {"vad_filter": True, "batch_size": 8, "beam_size": 1, "without_timestamps": False}
+        ]
+
+    def test_real_path_wraps_model_in_batched_pipeline(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """未注入工厂时：WhisperModel(int8) 被 BatchedInferencePipeline 包装并缓存。"""
+        import faster_whisper
+
+        created: list[tuple[str, dict[str, Any]]] = []
+        inner = _FakeWhisperModel([_FakeSegment(0.0, 2.0, "hello")])
+
+        class _Model:
+            def __init__(self, name: str, **kw: Any) -> None:
+                created.append((name, kw))
+
+        class _Pipeline:
+            def __init__(self, model: Any) -> None:
+                assert isinstance(model, _Model)
+
+            def transcribe(self, path: str, **kwargs: Any) -> Any:
+                return inner.transcribe(path, **kwargs)
+
+        monkeypatch.setattr(faster_whisper, "WhisperModel", _Model)
+        monkeypatch.setattr(faster_whisper, "BatchedInferencePipeline", _Pipeline)
+        t = MediaTranscriber(Settings(whisper_model="small"), audio_probe=_has_audio_true)
+        media = _make_media(tmp_path / "video.mp4")
+        first = t.transcribe(media, _noop_progress, CancelToken())
+        t.transcribe(media, _noop_progress, CancelToken())
+
+        assert first.source == TranscriptSource.ASR
+        assert created == [("small", {"device": "auto", "compute_type": "int8"})], "模型只加载一次"
+        assert inner.calls == [_ASR_OPTIONS, _ASR_OPTIONS]
