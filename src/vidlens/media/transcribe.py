@@ -22,8 +22,21 @@ from vidlens.models import (
     TranscriptSource,
 )
 
-# 模型缓存：{ model_name: WhisperModel }
+# 模型缓存：{ model_name: BatchedInferencePipeline }
 _model_cache: dict[str, Any] = {}
+
+# 批量识别参数（speed-up-transcription）：Apple M4 上 12.5 分钟中文音频由 247 秒降到约 38 秒。
+# 一批识别完成前无法中断，批越大取消越慢（每批 8 段时最长约 13 秒）。
+# 与逐段模式的差别（faster-whisper 1.2.1 批量模式）：不带上文提示
+# （condition_on_previous_text 固定为 False）、不做温度回退，compression_ratio /
+# log_prob / no_speech 等质量阈值不生效。抑制幻觉只靠人声检测（vad_filter）。
+_ASR_OPTIONS: dict[str, Any] = {
+    "vad_filter": True,  # 先切出有声片段，避免静音段幻觉
+    "batch_size": 8,
+    "beam_size": 1,  # 贪心解码：与 beam 5 的文字差异约 1%，快约 25%
+    # 批量模式默认 True：每个有声片段只出一段、没有句内时间戳；False 时按时间戳拆成句子
+    "without_timestamps": False,
+}
 _model_lock = threading.Lock()
 
 
@@ -44,8 +57,9 @@ class MediaTranscriber:
     settings:
         运行配置（用到 ``whisper_model``）。
     model_factory:
-        可选的 WhisperModel 工厂，签名 ``(model_name: str) -> WhisperModel``；
-        单元测试注入假实现，None 时使用真实 faster-whisper。
+        可选的识别器工厂，签名 ``(model_name: str) -> 识别器``，识别器提供与
+        ``faster_whisper.BatchedInferencePipeline.transcribe`` 相同的调用方式；
+        单元测试注入假实现，None 时使用真实 faster-whisper（批量推理）。
     audio_probe:
         可选的音轨检测函数，签名 ``(path: Path) -> bool``；
         None 时使用 ``media.ffmpeg.has_audio``。
@@ -113,7 +127,7 @@ class MediaTranscriber:
         return has_audio(path)
 
     def _get_model(self, progress: ProgressCallback) -> Any:
-        """懒加载并缓存 WhisperModel（线程安全）。"""
+        """懒加载并缓存识别器（线程安全）。"""
         model_name = self._settings.whisper_model
         with _model_lock:
             if model_name not in _model_cache:
@@ -121,9 +135,11 @@ class MediaTranscriber:
                 if self._model_factory is not None:
                     model = self._model_factory(model_name)
                 else:
-                    from faster_whisper import WhisperModel
+                    from faster_whisper import BatchedInferencePipeline, WhisperModel
 
-                    model = WhisperModel(model_name, device="auto", compute_type="int8")
+                    model = BatchedInferencePipeline(
+                        WhisperModel(model_name, device="auto", compute_type="int8")
+                    )
                 _model_cache[model_name] = model
         return _model_cache[model_name]
 
@@ -133,13 +149,12 @@ class MediaTranscriber:
         progress: ProgressCallback,
         cancel: CancelToken,
     ) -> Transcript:
-        """用 faster-whisper 转写，迭代分段时检查取消并上报进度。"""
+        """用 faster-whisper 批量转写，迭代分段时检查取消并上报进度。
+
+        分段按批产出：取消最迟在当前一批识别完成后生效。"""
         try:
             model = self._get_model(progress)
-            segments_iter, info = model.transcribe(
-                str(video_path),
-                vad_filter=True,
-            )
+            segments_iter, info = model.transcribe(str(video_path), **_ASR_OPTIONS)
             duration: float = info.duration if info.duration else 1.0
             language: str | None = info.language
 
