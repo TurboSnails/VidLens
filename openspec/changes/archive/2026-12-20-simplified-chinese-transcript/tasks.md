@@ -13,4 +13,4 @@
 
 - [x] 2.1 [infra] 本机门禁：ruff、format、mypy、pytest、`openspec validate --strict`。依赖：1.2。
 - [x] 2.2 [e2e] 临时实例上传 12.5 分钟中文音频：报告附录为简体，记录转写耗时。依赖：2.1。
-- [ ] 2.3 [infra] 独立审查与 CI（含 ubuntu / macOS 安装 `opencc` 预编译包）；写 `verification.md`。依赖：2.2。
+- [x] 2.3 [infra] 独立审查与 CI（含 ubuntu / macOS 安装 `opencc` 预编译包）；写 `verification.md`。依赖：2.2。

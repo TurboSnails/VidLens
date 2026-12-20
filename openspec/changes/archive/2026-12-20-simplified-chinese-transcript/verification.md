@@ -54,4 +54,4 @@
 
 ## CI
 
-待推送后补充。
+PR #30，提交 `179f6fe`：ci pull_request 50608711273、canary pull_request 50608711250、ci push 50608695695，全部成功（ci 的 ubuntu-latest / macos-latest check，canary 的 ubuntu-latest / macos-latest，均一次通过）。合并为 `77dc67c`。
