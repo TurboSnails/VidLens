@@ -515,3 +515,111 @@ body {
   border-radius: 6px;
   overflow-x: auto;
 }
+
+/* 远程访问状态（只在本机页面显示） */
+.remote-banner {
+  background: #eff6ff;
+  border-bottom: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  padding: 8px 24px;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.remote-banner.remote-error {
+  background: var(--color-warning-bg);
+  border-bottom-color: var(--color-warning-border);
+  color: var(--color-warning-text);
+}
+
+.report-html table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+/* 手机布局 */
+@media (max-width: 640px) {
+  .site-header,
+  .health-banner,
+  .remote-banner {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .main {
+    margin: 14px auto;
+    padding: 0 10px;
+    gap: 14px;
+  }
+
+  .submit-section,
+  .jobs-section,
+  .job-detail {
+    padding: 14px;
+  }
+
+  .url-input {
+    font-size: 16px; /* 低于 16px 时 iOS 会在聚焦时自动放大页面 */
+  }
+
+  .submit-row {
+    flex-wrap: wrap;
+  }
+
+  .llm-label {
+    width: 100%;
+  }
+
+  .llm-select,
+  .submit-row .btn {
+    flex: 1 1 100%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .btn {
+    min-height: 44px;
+  }
+
+  .btn-sm {
+    min-height: 36px;
+  }
+
+  .upload-dropzone {
+    padding: 18px 12px;
+  }
+
+  .detail-header {
+    gap: 8px;
+  }
+
+  .detail-header h2 {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .detail-url,
+  .job-title,
+  .upload-filename {
+    overflow-wrap: anywhere;
+  }
+
+  .detail-actions {
+    flex-wrap: wrap;
+  }
+
+  .detail-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .report-html {
+    padding: 10px;
+    overflow-wrap: anywhere; /* 长链接换行，不撑出横向滚动 */
+  }
+
+  .report-html h1 {
+    font-size: 1.4rem;
+  }
+}

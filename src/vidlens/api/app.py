@@ -3,11 +3,11 @@
 import os
 import shutil
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
@@ -15,10 +15,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import ClientDisconnect
 
-from vidlens.config import Settings
+from vidlens.api.remote import LOCAL_HOSTS, AccessGuard, RemoteStatus, resolve_remote
+from vidlens.config import HOST, Settings
 from vidlens.errors import ErrorCode, VidLensError
 from vidlens.jobs.manager import JobManager
 from vidlens.models import LLM_PROVIDER_NAMES, JobStatus, LlmProvider
@@ -139,8 +139,20 @@ def create_app(
     exporter: ReportExporter | None = None,
     _home_dir: Path | None = None,  # 测试注入
     _extra_allowed_hosts: list[str] | None = None,  # 测试注入（issue 12）
+    remote_status: RemoteStatus | None = None,  # 由启动入口在绑定端口后传入
+    _local_server: tuple[str, int] | None = None,  # 本机端口套接字地址；测试注入
 ) -> FastAPI:
-    """创建 FastAPI 应用。"""
+    """创建 FastAPI 应用。
+
+    访问控制（remote-access）：只有本机端口套接字上的请求按本机规则处理，
+    其余请求一律要求 Tailscale 本人身份，见 `vidlens.api.remote.AccessGuard`。
+    """
+
+    remote, remote_error = resolve_remote(settings)
+    status = remote_status or RemoteStatus(
+        url=remote.url if remote else None,
+        error=remote_error,
+    )
 
     _manager: JobManager
     _exporter: ReportExporter
@@ -169,33 +181,10 @@ def create_app(
 
     app = FastAPI(title="VidLens", lifespan=lifespan)
 
-    # ── issue 12: 信任主机中间件（DNS rebinding 防护）────────────────────
-    _allowed_hosts = ["127.0.0.1", "localhost"]
-    if _extra_allowed_hosts:
-        _allowed_hosts = _allowed_hosts + _extra_allowed_hosts
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts)
-
-    # ── issue 12: Origin 检查（非 GET/HEAD 请求）────────────────────────
-    @app.middleware("http")
-    async def _origin_check(
-        request: Request, call_next: Callable[[Request], Awaitable[Response]]
-    ) -> Response:
-        if request.method not in ("GET", "HEAD", "OPTIONS"):
-            origin = request.headers.get("origin", "")
-            if origin:
-                parsed = urlparse(origin)
-                hostname = parsed.hostname or ""
-                if hostname not in _allowed_hosts:
-                    return JSONResponse(
-                        {"error": {"code": ErrorCode.FORBIDDEN, "message": "跨域请求被拒绝"}},
-                        status_code=403,
-                    )
-        return await call_next(request)
-
     # ── 健康检查 ──────────────────────────────────────────────────────
     @app.get("/api/health")
     async def health() -> JSONResponse:
-        return JSONResponse(_health_check(settings, _home_dir))
+        return JSONResponse({**_health_check(settings, _home_dir), "remote": status.as_dict()})
 
     # ── 任务 ───────────────────────────────────────────────────────────
     class SubmitBody(BaseModel):
@@ -497,4 +486,11 @@ def create_app(
             status_code=400,
         )
 
+    # 最后添加 = 最外层：在所有路由、静态文件与异常处理之前执行
+    app.add_middleware(
+        AccessGuard,
+        local_server=_local_server or (HOST, settings.port),
+        local_hosts=[*LOCAL_HOSTS, *(_extra_allowed_hosts or [])],
+        remote=remote,
+    )
     return app

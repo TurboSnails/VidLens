@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from vidlens.api.app import create_app
+from vidlens.api.remote import RemoteStatus
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode
 from vidlens.jobs.manager import JobManager
@@ -45,19 +46,12 @@ class FakeExporter:
         return buf.getvalue()
 
 
-def make_client(
+def make_manager(
     settings: Settings,
     store: JobStore,
     analyzer: FakeAnalyzer | None = None,
     link_parser: FakeLinkParser | None = None,
-    home_dir: Path | None = None,
-    extra_allowed_hosts: list[str] | None = None,
-) -> TestClient:
-    # 测试时 TestClient 默认 Host 为 "testserver"，需加入允许列表
-    if extra_allowed_hosts is None:
-        extra_allowed_hosts = ["testserver"]
-    elif "testserver" not in extra_allowed_hosts:
-        extra_allowed_hosts = [*extra_allowed_hosts, "testserver"]
+) -> JobManager:
     pipeline = Pipeline(
         settings=settings,
         source=FakeVideoSource(),
@@ -66,20 +60,41 @@ def make_client(
         analyzer=analyzer or FakeAnalyzer(),
         renderer=FakeReportRenderer(),
     )
-    manager = JobManager(
+    return JobManager(
         settings=settings,
         store=store,
         pipeline=pipeline,
         link_parser=link_parser or FakeLinkParser(),
     )
+
+
+def make_client(
+    settings: Settings,
+    store: JobStore,
+    analyzer: FakeAnalyzer | None = None,
+    link_parser: FakeLinkParser | None = None,
+    home_dir: Path | None = None,
+    extra_allowed_hosts: list[str] | None = None,
+    local_server: tuple[str, int] = ("testserver", 80),
+    remote_status: RemoteStatus | None = None,
+    base_url: str = "http://testserver",
+) -> TestClient:
+    # 测试时 TestClient 默认 Host 为 "testserver"，需加入允许列表
+    if extra_allowed_hosts is None:
+        extra_allowed_hosts = ["testserver"]
+    elif "testserver" not in extra_allowed_hosts:
+        extra_allowed_hosts = [*extra_allowed_hosts, "testserver"]
+    manager = make_manager(settings, store, analyzer, link_parser)
     app = create_app(  # type: ignore[arg-type]
         settings,
         manager=manager,
         exporter=FakeExporter(),
         _home_dir=home_dir,
         _extra_allowed_hosts=extra_allowed_hosts,
+        _local_server=local_server,
+        remote_status=remote_status,
     )
-    return TestClient(app)
+    return TestClient(app, base_url=base_url)
 
 
 @pytest.fixture

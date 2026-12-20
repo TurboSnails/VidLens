@@ -48,6 +48,11 @@ class Settings(BaseModel):
     codex_effort: str = "medium"
     codex_bin: str | None = None  # None 时从 PATH 查找 codex
     codex_timeout_s: int = 900
+    # 远程访问（经 Tailscale Serve）：保留原始字符串，由 api/remote.resolve_remote 校验；
+    # 配置有误时只关闭远程端口，不影响本机服务启动
+    remote_port: str | None = None  # 默认 8775
+    remote_host: str | None = None  # 这台 Mac 的 Tailscale HTTPS 域名
+    remote_users: str | None = None  # 允许访问的 Tailscale 账号，逗号分隔
 
     @property
     def jobs_dir(self) -> Path:
@@ -80,6 +85,9 @@ class Settings(BaseModel):
             "VIDLENS_CODEX_EFFORT": ("codex_effort", str),
             "VIDLENS_CODEX_BIN": ("codex_bin", str),
             "VIDLENS_CODEX_TIMEOUT": ("codex_timeout_s", int),
+            "VIDLENS_REMOTE_PORT": ("remote_port", str),
+            "VIDLENS_REMOTE_HOST": ("remote_host", str),
+            "VIDLENS_REMOTE_USERS": ("remote_users", str),
         }
         for key, (field, convert) in mapping.items():
             raw = env.get(key)

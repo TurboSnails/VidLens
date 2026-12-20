@@ -88,6 +88,33 @@ scripts/service/install-service.sh uninstall   # 卸载
 - 任务数据在 `~/Library/Application Support/vidlens/data`，与代码分开，更新不会丢历史任务。
 - 凭据：Codex 执行 `codex login`、Claude 执行 `ant auth login` 即可（服务直接读取登录信息，不用重启）。Gemini key、`ANTHROPIC_API_KEY` 写进 `~/Library/Application Support/vidlens/env`（仅本人可读，安装时生成模板），然后 `restart`。下方「配置」表中的 `VIDLENS_*` 设置也写在这个文件里。
 
+### 在手机和其他电脑上使用（经 Tailscale）
+
+在已安装常驻服务的前提下，用 [Tailscale](https://tailscale.com) 把 VidLens 安全地开放给你自己的其他设备。不开放到公网，也只允许你本人的 Tailscale 账号访问：
+
+1. 在这台 Mac 上安装 Tailscale（官网的 Standalone 版或 App Store 版），批准系统扩展并登录；在 Tailscale 设置里打开「CLI integration」。
+2. 在手机（或另一台电脑）上安装 Tailscale，用**同一个账号**登录。
+3. 在 Tailscale 管理后台的 DNS 页面启用 **HTTPS Certificates**。
+4. 在仓库目录执行：
+
+```bash
+scripts/service/remote-access.sh on       # 开启：配置 Tailscale Serve 并重启服务，打印手机上要打开的网址
+scripts/service/remote-access.sh status   # 查看远程访问状态
+scripts/service/remote-access.sh off      # 关闭
+```
+
+5. 在手机浏览器打开打印出的 `https://<这台 Mac>.<tailnet>.ts.net`，可以提交链接、上传相册里的视频、查看和下载报告。
+
+须知：
+
+- `on` / `off` 会重启服务，**正在运行的任务会被中断**（脚本会先提示确认）。
+- 只有允许名单中的账号能访问：`on` 会把当前登录的 Tailscale 账号写进配置文件的 `VIDLENS_REMOTE_USERS`。别人的账号、被分享设备、打了 tag 的设备、公网（Funnel）访问都会被拒绝。
+- 身份按**设备**生效：你本人账号下的任何设备都能访问。手机丢失时，在 Tailscale 管理后台移除该设备。更稳妥的做法是在 Tailscale ACL 中只允许你本人访问这台 Mac 的 443 端口。
+- 开启后，服务运行期间 Mac **接电源时不会睡眠**（屏幕照常熄灭）；用电池时照常睡眠，合上盖子也会睡眠，这时手机连不上。
+- 本机访问 `http://127.0.0.1:8765` 不受影响；本机网页顶部会显示远程访问状态。
+- 打不开时：先在 Mac 上执行 `remote-access.sh status`，确认 Tailscale 已连接、域名与配置一致；查看 `install-service.sh logs` 中的「远程访问拒绝」记录（会写明原因，如 `not_allowed` 表示账号不在允许名单）。
+- 卸载服务前先执行 `remote-access.sh off`。
+
 ## 🤖 分析模型
 
 网页「开始分析」旁的下拉框可以给每个任务选择分析模型，选择会被记住；任务失败后，可以在「重试」旁换一个模型再试，已完成的下载、转写和截图不会重做。三种模型使用相同的提示词和结果结构。
@@ -124,6 +151,9 @@ key 只写在本机 env 文件中，不要提交到仓库，也不要贴到聊�
 | `VIDLENS_KEEP_VIDEO` | 关闭 | 设为 `1` 时处理完保留原视频 |
 | `VIDLENS_COOKIES_FROM_BROWSER` | 无 | 如 `chrome`：使用浏览器登录状态下载需要登录的视频 |
 | `VIDLENS_MAX_UPLOAD_MB` | `2048` | 上传视频或音频文件的大小上限（MB） |
+| `VIDLENS_REMOTE_USERS` | 无 | 远程访问允许的 Tailscale 账号，逗号分隔（由 `remote-access.sh on` 写入；为空时不开启远程访问） |
+| `VIDLENS_REMOTE_HOST` | 无 | 这台 Mac 的 Tailscale HTTPS 域名（由 `remote-access.sh on` 写入） |
+| `VIDLENS_REMOTE_PORT` | `8775` | 供 Tailscale Serve 转发的本机端口（只监听 127.0.0.1） |
 
 ## ❓ 常见问题
 
