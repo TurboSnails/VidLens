@@ -45,4 +45,4 @@
 
 ## CI
 
-待推送后补充。
+PR #25，提交 `efd51b0`（已变基到含 #24 的 main，本地 651 passed）：workflow `ci` 两次运行（push 与 pull_request）均成功，run 50595924482、50595943438；ubuntu-latest 与 macos-latest 的 check 任务全部 success。合并为 `a837274`。

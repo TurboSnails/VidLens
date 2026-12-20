@@ -26,5 +26,5 @@
 
 - [x] 3.1 临时实例端到端：真实 Codex 分析中点「取消」（网页），记录从点击到 `cancelled` 的耗时，确认 `codex` 进程已不存在；再点「重试」完成为 `done`。
   - 依赖：2.1。
-- [ ] 3.2 门禁：ruff、ruff format、mypy、pytest、`openspec validate --strict`；独立审查；CI 通过；写 `verification.md`。
+- [x] 3.2 门禁：ruff、ruff format、mypy、pytest、`openspec validate --strict`；独立审查；CI 通过；写 `verification.md`。
   - 依赖：全部。
