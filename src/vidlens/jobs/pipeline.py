@@ -50,6 +50,17 @@ class _LinkedToken(CancelToken):
             raise JobCancelled()
 
 
+def _analysis_label(provider: LlmProvider, settings: Settings) -> str:
+    """文档头部「分析模型」的显示名：模型来源 + 配置的模型名（Codex 未配置时只写来源）。"""
+    name = LLM_PROVIDER_NAMES[provider]
+    model = {
+        LlmProvider.CODEX: settings.codex_model,
+        LlmProvider.GEMINI: settings.gemini_model,
+        LlmProvider.CLAUDE: settings.model,
+    }[provider]
+    return f"{name}（{model}）" if model else name
+
+
 class Pipeline:
     """把各阶段串起来运行一个任务。"""
 
@@ -342,7 +353,15 @@ class Pipeline:
             start_stage(JobStage.RENDERING)
             set_progress(95, JobStage.RENDERING, "正在生成文档…")
 
-            self._renderer.render(meta, transcript, frame_list, analysis, job_dir, analyzed_at)
+            self._renderer.render(
+                meta,
+                transcript,
+                frame_list,
+                analysis,
+                job_dir,
+                analyzed_at,
+                analyzed_by=_analysis_label(provider, self._settings),
+            )
 
             finish_stage(JobStage.RENDERING)
             set_progress(100, JobStage.RENDERING, "文档生成完成")

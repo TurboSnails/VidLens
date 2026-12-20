@@ -228,3 +228,26 @@ def test_stage_message_names_provider(settings: Settings, store: JobStore) -> No
     manager = JobManager(settings, store, pipeline, FakeLinkParser())
     _run(manager, lambda: manager.submit(YT_URL, LlmProvider.GEMINI))
     assert seen == ["正在用 Gemini 分析…"]
+
+
+def test_report_gets_analysis_label(settings: Settings, store: JobStore) -> None:
+    """Scenario: 头部写明分析模型：流水线把显示名传给文档渲染"""
+    rec = _Recorder()
+    manager = _manager(settings, store, rec)
+    holder: dict[str, str] = {}
+    _run(manager, lambda: holder.update(id=manager.submit(YT_URL, LlmProvider.GEMINI).id))
+    report = (store.job_dir(holder["id"]) / "report" / "report.md").read_text(encoding="utf-8")
+    assert "分析模型：Gemini（gemini-3.8-flash）" in report
+
+
+def test_analysis_label_names() -> None:
+    from vidlens.jobs.pipeline import _analysis_label
+
+    s = Settings()
+    assert _analysis_label(LlmProvider.CODEX, s) == "Codex"
+    assert _analysis_label(LlmProvider.GEMINI, s) == "Gemini（gemini-3.8-flash）"
+    assert _analysis_label(LlmProvider.CLAUDE, s) == "Claude（claude-opus-5-5）"
+    custom = Settings(codex_model="gpt-x", gemini_model="g-y", model="c-z")
+    assert _analysis_label(LlmProvider.CODEX, custom) == "Codex（gpt-x）"
+    assert _analysis_label(LlmProvider.GEMINI, custom) == "Gemini（g-y）"
+    assert _analysis_label(LlmProvider.CLAUDE, custom) == "Claude（c-z）"

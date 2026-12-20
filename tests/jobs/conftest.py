@@ -154,11 +154,14 @@ class FakeReportRenderer:
         analysis: VideoAnalysis,
         job_dir: Path,
         analyzed_at: datetime,
+        analyzed_by: str | None = None,
     ) -> Path:
         report_dir = job_dir / "report"
         report_dir.mkdir(parents=True, exist_ok=True)
         report_path = report_dir / "report.md"
-        report_path.write_text("# 测试报告\n\n测试内容", encoding="utf-8")
+        report_path.write_text(
+            f"# 测试报告\n\n测试内容\n\n分析模型：{analyzed_by}", encoding="utf-8"
+        )
         return report_path
 
 

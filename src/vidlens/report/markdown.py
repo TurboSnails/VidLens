@@ -254,8 +254,13 @@ def render_markdown(
     frames: list[Frame],
     analysis: VideoAnalysis,
     analyzed_at: datetime,
+    analyzed_by: str | None = None,
 ) -> str:
-    """渲染完整 Markdown 文档字符串（纯函数，便于测试）。"""
+    """渲染完整 Markdown 文档字符串（纯函数，便于测试）。
+
+    analyzed_at 带时区时换成本机时区显示（与网页一致）；analyzed_by 为分析模型显示名，
+    为 None 时不输出该行。
+    """
     lines: list[str] = []
     referenced: set[str] = set()
 
@@ -272,7 +277,8 @@ def render_markdown(
     type_name = _VIDEO_TYPE_NAMES.get(analysis.video_type, str(analysis.video_type))
     confidence_pct = round(analysis.confidence * 100)
     rec_name = _RECOMMENDATION_NAMES.get(analysis.recommendation, str(analysis.recommendation))
-    analyzed_str = analyzed_at.strftime("%Y-%m-%d %H:%M")
+    local_at = analyzed_at.astimezone() if analyzed_at.tzinfo is not None else analyzed_at
+    analyzed_str = local_at.strftime("%Y-%m-%d %H:%M")
 
     lines.append(f"- **平台**：{platform_name}")
     lines.append(f"- **作者**：{meta.uploader or '（未知）'}")
@@ -286,6 +292,9 @@ def render_markdown(
     else:
         lines.append(f"- **原链接**：{video_url}")
     lines.append(f"- **分析时间**：{analyzed_str}")
+    if analyzed_by:
+        # 模型名来自配置，折叠空白，避免换行破坏头部结构
+        lines.append(f"- **分析模型**：{' '.join(analyzed_by.split())}")
     lines.append(f"- **类型判定**：{type_name}（置信度 {confidence_pct}%）  {analysis.type_reason}")
     lines.append(f"- **建议结论**：{rec_name}  {analysis.recommendation_reason}")
 
@@ -349,10 +358,13 @@ class MarkdownReportRenderer:
         analysis: VideoAnalysis,
         job_dir: Path,
         analyzed_at: datetime,
+        analyzed_by: str | None = None,
     ) -> Path:
         """写出 report.md 和 report/images/，返回 report.md 路径。"""
         try:
-            return self._render_impl(meta, transcript, frames, analysis, job_dir, analyzed_at)
+            return self._render_impl(
+                meta, transcript, frames, analysis, job_dir, analyzed_at, analyzed_by
+            )
         except VidLensError:
             raise
         except Exception as e:
@@ -369,6 +381,7 @@ class MarkdownReportRenderer:
         analysis: VideoAnalysis,
         job_dir: Path,
         analyzed_at: datetime,
+        analyzed_by: str | None = None,
     ) -> Path:
         report_dir = job_dir / "report"
         images_dir = report_dir / "images"
@@ -376,7 +389,7 @@ class MarkdownReportRenderer:
         images_dir.mkdir(parents=True, exist_ok=True)
 
         # 渲染 Markdown 内容
-        md_content = render_markdown(meta, transcript, frames, analysis, analyzed_at)
+        md_content = render_markdown(meta, transcript, frames, analysis, analyzed_at, analyzed_by)
 
         # 写入 report.md
         report_path = report_dir / "report.md"
