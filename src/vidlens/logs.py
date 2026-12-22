@@ -112,11 +112,28 @@ def _add_handler(logger: logging.Logger, level: int = logging.NOTSET) -> None:
 
 def _drop_library_handlers() -> None:
     """huggingface_hub 导入时自带写标准错误的处理器，摘掉后它的警告只走 root。"""
-    import huggingface_hub.utils.logging  # noqa: F401 — 先导入，之后它不会再添加
+    try:
+        import huggingface_hub.utils.logging  # noqa: F401 — 先导入，之后它不会再添加
+    except Exception:  # 该库损坏只应影响转写，不应让服务无法启动
+        return
 
     library = logging.getLogger("huggingface_hub")
     for handler in library.handlers[:]:
         library.removeHandler(handler)
+
+
+def _redact_uvicorn() -> None:
+    """uvicorn 不向 root 传递，单独脱敏：接口未处理异常的文本可能带标题。
+
+    改它的默认日志配置（启动时才应用），不依赖以哪种方式启动服务。
+    """
+    from uvicorn.config import LOGGING_CONFIG
+
+    formatters = LOGGING_CONFIG["formatters"]
+    formatters["default"] = {"()": RedactingFormatter}
+    formatters["access"]["fmt"] = (
+        '%(asctime)s %(levelprefix)s %(client_addr)s - "%(request_line)s" %(status_code)s'
+    )
 
 
 def setup_logging() -> None:
@@ -128,5 +145,6 @@ def setup_logging() -> None:
     # 第三方的警告与错误：代替 Python 兜底输出（无时间、不脱敏）。root 级别保持不变
     _add_handler(logging.getLogger(), logging.WARNING)
     _drop_library_handlers()
+    _redact_uvicorn()
     # addFilter 对同一实例自动去重
     logging.getLogger("uvicorn.access").addFilter(_POLLING_FILTER)

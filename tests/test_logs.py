@@ -4,6 +4,7 @@ import errno
 import io
 import logging
 import re
+import sys
 import socket
 from collections.abc import Callable, Iterator
 
@@ -373,3 +374,45 @@ def test_exc_info_warning_omits_text_and_leaves_record_alone(
     # 记录本身不被改写，其他处理器照旧拿到完整内容
     assert f"RuntimeError: {title}" in other.stream.getvalue()
     assert "第二行" in other.stream.getvalue()
+
+
+def test_uvicorn_errors_are_redacted_and_access_lines_have_time(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """接口未处理异常由 uvicorn 自己写出：异常文本（可能带标题）不进日志。"""
+    import uvicorn
+
+    names = ("uvicorn", "uvicorn.error", "uvicorn.access")
+    saved = [(x, x.handlers[:], x.level, x.propagate) for x in map(logging.getLogger, names)]
+    title = "秘密" + "标题"
+    try:
+        setup_logging()
+        uvicorn.Config(lambda: None, log_level="info")  # 构造时按默认配置重配日志
+        try:
+            raise ValueError(f"input_value={title}")
+        except ValueError:
+            logging.getLogger("uvicorn.error").error(
+                "Exception in ASGI application\n", exc_info=True
+            )
+        logging.getLogger("uvicorn.access").info(
+            '%s - "%s %s HTTP/%s" %d', "127.0.0.1:5000", "POST", "/api/jobs", "1.1", 201
+        )
+    finally:
+        for logger, handlers, level, propagate in saved:
+            logger.handlers = handlers
+            logger.setLevel(level)
+            logger.propagate = propagate
+
+    captured = capfd.readouterr()
+    assert title not in captured.err
+    assert re.search(r"^\d{4}-.* ERROR uvicorn\.error Exception in ASGI", captured.err, re.M)
+    assert captured.err.rstrip().endswith("ValueError")
+    assert re.search(r"^\d{4}-\S+ \S+ INFO:.*POST /api/jobs", captured.out, re.M)
+
+
+def test_broken_huggingface_hub_does_not_stop_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "huggingface_hub.utils.logging", None)
+
+    setup_logging()
+
+    assert logging.getLogger("vidlens").handlers
