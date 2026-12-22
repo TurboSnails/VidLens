@@ -160,6 +160,8 @@ class Job(BaseModel):
     recommendation: str | None = None
     # 本任务使用的分析模型；老任务没有该字段时为 None，运行时用配置默认值
     llm_provider: LlmProvider | None = None
+    # 由「重新分析」产生的任务：最初那个任务的 ID（可能已被删除，只作为版本组标识）
+    source_job_id: str | None = None
 
 
 class CancelToken:

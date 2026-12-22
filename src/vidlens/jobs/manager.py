@@ -1,5 +1,6 @@
 """任务队列与工作线程管理。"""
 
+import builtins
 import contextlib
 import logging
 import queue
@@ -29,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 class JobManager:
-    """管理任务队列、工作线程、取消与重试。"""
+    """管理任务队列、工作线程、取消、重试、重新分析与删除。"""
 
     def __init__(
         self,
@@ -49,9 +50,10 @@ class JobManager:
         self._user_cancelled: set[str] = set()
         self._stop_event = threading.Event()
 
-        # _lock 保护「领取任务 / cancel / retry」的原子读改写：
+        # _lock 保护「领取任务 / cancel / retry / reanalyze / delete」的原子读改写：
         # - 工作线程在锁内重新读取状态、确认 QUEUED、置 RUNNING 并保存、登记 token
         # - cancel 在锁内重新读取状态再判断：QUEUED → cancelled；RUNNING → 触发 token
+        # - retry / reanalyze / delete 互斥，避免删掉的任务又被写回来
         self._lock = threading.Lock()
         self._running_id: str | None = None
         self._running_token: CancelToken | None = None
@@ -69,6 +71,7 @@ class JobManager:
     def start(self) -> None:
         """启动时清理残留暂存文件、恢复中断任务，然后启动工作线程。"""
         self._cleanup_stale_uploads()
+        self._store.purge_trash()
         self._recover()
         self._stop_event.clear()
         self._worker = threading.Thread(target=self._work_loop, daemon=True, name="vidlens-worker")
@@ -97,11 +100,13 @@ class JobManager:
         provider 为本任务的分析模型，未指定时用配置默认值。
         """
         link = self._link_parser(text)
-        job = self._store.create(text, link)
-        job.llm_provider = provider or self._settings.llm_provider
-        self._store.save(job)
-        self._inc_pending()
-        self._queue.put(job.id)
+        # 建任务到入队之间不能插入取消 / 删除，否则 save 会把删掉的任务写回来
+        with self._lock:
+            job = self._store.create(text, link)
+            job.llm_provider = provider or self._settings.llm_provider
+            self._store.save(job)
+            self._inc_pending()
+            self._queue.put(job.id)
         return job
 
     def submit_upload(
@@ -113,18 +118,18 @@ class JobManager:
     ) -> Job:
         """从已暂存的上传文件创建任务并入队。
 
-        1. 在 JobStore 中新建 LOCAL 平台任务。
+        1. 建好 LOCAL 任务目录（还没有 job.json，任务不可见）。
         2. 把暂存文件移入 jobs/<id>/upload/source.<ext>。
         3. 预写 meta.json（title=去扩展名的显示名、duration、platform=local、
            audio_only=没有真实画面）。
         4. 预写 media.json（video_path=绝对路径）。
-        5. 更新 job.meta（让列表立即显示标题）并入队。
+        5. 在锁内写 job.json（含标题与分析模型）并入队。
 
         staged_path 在此方法中被移动；调用方无需再删除。
         """
         from vidlens.models import Platform
 
-        job = self._store.create_upload(display_name)
+        job = self._store.draft_upload(display_name)
         job_dir = self._store.job_dir(job.id)
         try:
             # 确定扩展名
@@ -151,29 +156,67 @@ class JobManager:
             )
             (job_dir / "meta.json").write_text(meta.model_dump_json(indent=2), encoding="utf-8")
 
-            # 更新 job.meta（让列表立即显示标题）与分析模型
-            job.meta = meta
-            job.llm_provider = provider or self._settings.llm_provider
-            self._store.save(job)
-
             # 预写 media.json
             media = DownloadedMedia(video_path=dest_path.resolve())
             (job_dir / "media.json").write_text(media.model_dump_json(indent=2), encoding="utf-8")
+
+            job.meta = meta
+            job.llm_provider = provider or self._settings.llm_provider
+            # 文件移动可能较慢，已在锁外完成；锁内只登记和入队
+            with self._lock:
+                self._store.save(job)
+                self._inc_pending()
+                self._queue.put(job.id)
         except BaseException:
             # 任务尚未入队：撤销已建的任务目录，避免留下无法运行的孤儿任务
             shutil.rmtree(job_dir, ignore_errors=True)
             raise
-
-        # 入队
-        self._inc_pending()
-        self._queue.put(job.id)
-        return self._store.get(job.id)
+        return job
 
     def get(self, job_id: str) -> Job:
         return self._store.get(job_id)
 
     def list(self, limit: int = 50) -> list[Job]:
         return self._store.list(limit)
+
+    def list_page(self, limit: int) -> tuple[builtins.list[Job], int]:
+        """最近 limit 个任务与任务总数。"""
+        jobs = self._store.list_all()
+        return jobs[:limit], len(jobs)
+
+    def versions(self, job_id: str) -> builtins.list[Job]:
+        """同一视频的全部分析版本（含自己），按创建时间倒序。"""
+        job = self._store.get(job_id)
+        group = job.source_job_id or job.id
+        return [j for j in self._store.list_all() if (j.source_job_id or j.id) == group]
+
+    def reanalyze(self, job_id: str, provider: LlmProvider | None = None) -> Job:
+        """以 done 任务的转写与截图新建任务并入队；provider 未指定时沿用原模型。"""
+        with self._lock:
+            source = self._store.get(job_id)
+            if source.status != JobStatus.DONE:
+                raise VidLensError(
+                    ErrorCode.INVALID_STATE,
+                    f"只能重新分析已完成的任务，当前状态：{source.status}",
+                )
+            job = self._store.create_reanalysis(
+                source, provider or source.llm_provider or self._settings.llm_provider
+            )
+            self._inc_pending()
+            self._queue.put(job.id)
+        return job
+
+    def delete(self, job_id: str) -> None:
+        """删除已结束任务的整个目录；排队、运行或正在收尾的任务 → INVALID_STATE。"""
+        with self._lock:
+            job = self._store.get(job_id)
+            if job.status not in TERMINAL_STATUSES:
+                raise VidLensError(ErrorCode.INVALID_STATE, "任务正在排队或运行，请先取消再删除")
+            if self._running_id == job_id:
+                raise VidLensError(ErrorCode.INVALID_STATE, "任务正在收尾，请稍后再删除")
+            trashed = self._store.trash(job_id)
+        # 递归删除可能较慢，放在锁外
+        self._store.purge(trashed)
 
     def cancel(self, job_id: str) -> Job:
         """取消任务：queued → 立即 cancelled；running → 触发 token；终态 → INVALID_STATE。
@@ -204,25 +247,26 @@ class JobManager:
         provider 指定时换用该分析模型；未指定时沿用任务原来的模型（老任务用配置默认值）。
         已完成的下载、转写、截图由流水线复用。
         """
-        job = self._store.get(job_id)
-        if job.status not in (JobStatus.FAILED, JobStatus.CANCELLED):
-            raise VidLensError(
-                ErrorCode.INVALID_STATE,
-                f"只能重试 failed 或 cancelled 任务，当前状态：{job.status}",
-            )
+        with self._lock:
+            job = self._store.get(job_id)
+            if job.status not in (JobStatus.FAILED, JobStatus.CANCELLED):
+                raise VidLensError(
+                    ErrorCode.INVALID_STATE,
+                    f"只能重试 failed 或 cancelled 任务，当前状态：{job.status}",
+                )
 
-        job.status = JobStatus.QUEUED
-        job.stage = None
-        job.progress = 0
-        job.stage_message = ""
-        job.error = None
-        job.video_type = None
-        job.recommendation = None
-        job.llm_provider = provider or job.llm_provider or self._settings.llm_provider
-        self._store.save(job)
-        self._inc_pending()
-        self._queue.put(job_id)
-        return self._store.get(job_id)
+            job.status = JobStatus.QUEUED
+            job.stage = None
+            job.progress = 0
+            job.stage_message = ""
+            job.error = None
+            job.video_type = None
+            job.recommendation = None
+            job.llm_provider = provider or job.llm_provider or self._settings.llm_provider
+            self._store.save(job)
+            self._inc_pending()
+            self._queue.put(job_id)
+            return self._store.get(job_id)
 
     # ------------------------------------------------------------------
     # 测试辅助
@@ -324,7 +368,7 @@ class JobManager:
                     # issue 5: stop() 中断时，将 cancelled 改写为 failed/INTERRUPTED（可重试）；
                     # 用户主动取消的保持 cancelled
                     if self._stop_event.is_set() and not user_cancelled:
-                        try:
+                        with self._lock, contextlib.suppress(VidLensError):
                             cur = self._store.get(job_id)
                             if cur.status == JobStatus.CANCELLED:
                                 cur.status = JobStatus.FAILED
@@ -333,8 +377,6 @@ class JobManager:
                                     message="服务停止，任务中断，可重试",
                                 )
                                 self._store.save(cur)
-                        except VidLensError:
-                            pass
             finally:
                 self._dec_pending()
 
