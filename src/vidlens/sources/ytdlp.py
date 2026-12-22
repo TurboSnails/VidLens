@@ -129,6 +129,26 @@ def _is_subtitle_error(exc: Exception) -> bool:
     return "subtitle" in str(exc).lower()
 
 
+class _DiscardLogger:
+    """丢弃 yt-dlp 的全部输出。
+
+    它默认把错误（含视频链接）直接写到标准错误，绕过本项目的日志脱敏；
+    失败原因仍通过异常抛出。
+    """
+
+    def debug(self, message: str) -> None:
+        pass
+
+    def info(self, message: str) -> None:
+        pass
+
+    def warning(self, message: str) -> None:
+        pass
+
+    def error(self, message: str) -> None:
+        pass
+
+
 def _default_ydl_factory(opts: dict[str, Any]) -> Any:
     return _YoutubeDL(opts)
 
@@ -417,6 +437,7 @@ class YtDlpSource:
             "quiet": True,
             "no_warnings": True,
             "noprogress": True,
+            "logger": _DiscardLogger(),
             "allowed_extractors": extractor_names,
             "js_runtimes": {"node": {}, "deno": {}},
         }

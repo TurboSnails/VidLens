@@ -4,6 +4,7 @@ import argparse
 import os
 
 from vidlens.config import HOST, Settings
+from vidlens.logs import setup_logging
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -22,6 +23,7 @@ def main(argv: list[str] | None = None) -> None:
 
     from vidlens.api.app import create_app
 
+    setup_logging()
     print(f"VidLens 已启动：http://{HOST}:{settings.port}")
     uvicorn.run(create_app(settings), host=HOST, port=settings.port, log_level="info")
 
