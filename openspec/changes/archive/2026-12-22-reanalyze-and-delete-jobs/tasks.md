@@ -17,4 +17,4 @@
 
 - [x] 3.1 [infra] 门禁：ruff、format、mypy、pytest、`node --check`、`openspec validate --strict`。依赖：2.1、2.2。
 - [x] 3.2 [qa] 真实浏览器走查与一次真实换模型分析。依赖：2.1、2.2。
-- [ ] 3.3 [infra] 独立审查与 CI；README 用法；写 `verification.md`。依赖：3.1、3.2。
+- [x] 3.3 [infra] 独立审查与 CI；README 用法；写 `verification.md`。依赖：3.1、3.2。

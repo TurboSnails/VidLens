@@ -8,4 +8,4 @@
 ## 2. 验证
 
 - [x] 2.1 [infra] 门禁：ruff、format、mypy、pytest、`openspec validate --strict`。依赖：1.1。
-- [ ] 2.2 [infra] 独立审查、CI；写 `verification.md`。依赖：2.1。
+- [x] 2.2 [infra] 独立审查、CI；写 `verification.md`。依赖：2.1。
