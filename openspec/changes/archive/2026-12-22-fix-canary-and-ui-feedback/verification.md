@@ -45,3 +45,12 @@
 - 任务运行中每次自动刷新都会重建详情，读屏软件可能重复播报提示；未用读屏软件验证。
 - 网络恰好按「失败、成功、失败」变化且任务已结束时，详情可能停在「加载中…」，重新点开即可恢复；`main` 上已有同样的停止轮询逻辑。
 - 发现但未处理：上传接口在任务入队后才回读状态，返回的 `status` 偶尔会是 `running` 或 `done`，而规范写的是 `queued`。
+
+## CI
+
+PR #34，提交 `3fd917a`，合并为 `ef931de`：
+
+- ci（pull_request 51038448291）：ubuntu-latest、macos-latest 均成功。同一提交只跑一遍，`push` 不再重复触发。
+- canary（pull_request 51038448225）：ubuntu-latest、macos-latest 均成功。ubuntu 上 YouTube 遇到人机验证，两个用例共用同一次结果并跳过，没有再次请求；B 站因数据中心 IP 限流跳过。
+- macOS 任务曾因 GitHub 没有可用机器被取消（ci 1 次、canary 2 次，一步都未执行），重新排队后通过。
+- 本机（macOS arm64）另跑抖音、B 站、X 巡检用例与慢速测试：4 passed。
