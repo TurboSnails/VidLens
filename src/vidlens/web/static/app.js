@@ -198,8 +198,12 @@ function updateUploadHint() {
 
 // ── 任务列表 ──────────────────────────────────────────────────────────
 let currentDetailId = null;
+let shownDetailId = null; // #detail-content 里的内容属于哪个任务
 // issue 10: 每个任务 ID 独立的轮询计时器
 const pollTimers = {};
+// 取消 / 重试的状态：详情会被自动刷新重建，所以存在模块级变量里
+let actionError = null; // {jobId, message, provider?}
+const pendingActions = new Set(); // 请求进行中的任务 ID
 
 async function loadJobList() {
   const { ok, data } = await apiFetch("/api/jobs");
@@ -276,17 +280,30 @@ function buildProgressBar(progress) {
 // ── 任务详情 ──────────────────────────────────────────────────────────
 async function openDetail(jobId) {
   currentDetailId = jobId;
+  if (actionError?.jobId !== jobId) actionError = null;
   document.getElementById("job-detail").classList.remove("hidden");
+  if (shownDetailId !== jobId) showDetailPlaceholder(jobId);
   const job = await refreshDetail(jobId);
+  if (currentDetailId !== jobId) return; // 已切走，不为旧任务发起轮询
   // 已结束的任务不再轮询：避免重绘清掉用户在重试下拉框里的选择
   if (!job || !["done", "failed", "cancelled"].includes(job.status)) {
     schedulePoll(jobId);
   }
 }
 
+// 切换任务时立即换掉旧内容，避免在新任务加载完之前操作到旧任务
+function showDetailPlaceholder(jobId) {
+  const el = document.createElement("p");
+  el.className = "detail-status"; // 轮询失败时会在这里显示连接中断
+  el.textContent = "加载中…";
+  document.getElementById("detail-content").replaceChildren(el);
+  shownDetailId = jobId;
+}
+
 function closeDetail() {
   document.getElementById("job-detail").classList.add("hidden");
   currentDetailId = null;
+  actionError = null;
   // issue 10: 清理所有轮询计时器
   for (const id of Object.keys(pollTimers)) {
     clearTimeout(pollTimers[id]);
@@ -332,7 +349,7 @@ function schedulePoll(jobId) {
 
 async function refreshDetail(jobId) {
   const { ok, data: job } = await apiFetch(`/api/jobs/${jobId}`);
-  if (!ok) return null;
+  if (!ok || currentDetailId !== jobId) return null; // 已切换任务时不渲染
 
   const container = document.getElementById("detail-content");
   container.innerHTML = "";
@@ -401,8 +418,7 @@ async function refreshDetail(jobId) {
     cancelBtn.className = "btn btn-danger";
     cancelBtn.textContent = "取消";
     cancelBtn.addEventListener("click", async () => {
-      await apiFetch(`/api/jobs/${jobId}/cancel`, { method: "POST" });
-      await refreshDetail(jobId);
+      await runJobAction(jobId, "cancel", { method: "POST" });
       await loadJobList();
     });
     actions.appendChild(cancelBtn);
@@ -415,7 +431,9 @@ async function refreshDetail(jobId) {
       retrySelect = document.createElement("select");
       retrySelect.className = "llm-select";
       retrySelect.setAttribute("aria-label", "重试使用的分析模型");
-      fillProviderSelect(retrySelect, job.llm_provider || llmState.defaultProvider);
+      // 重试失败后保留用户所选的模型
+      const chosen = actionError?.jobId === jobId ? actionError.provider : null;
+      fillProviderSelect(retrySelect, chosen || job.llm_provider || llmState.defaultProvider);
       actions.appendChild(retrySelect);
     }
     const retryBtn = document.createElement("button");
@@ -426,20 +444,22 @@ async function refreshDetail(jobId) {
       if (retrySelect && retrySelect.value) {
         options.body = JSON.stringify({ provider: retrySelect.value });
       }
-      await apiFetch(`/api/jobs/${jobId}/retry`, options);
-      await refreshDetail(jobId);
+      const { ok, latest } = await runJobAction(jobId, "retry", options, retrySelect?.value);
       await loadJobList();
-      schedulePoll(jobId);
+      // 重试被拒但任务实际在运行（如已在另一台设备上重试）时，也要继续轮询
+      if (ok || ["queued", "running"].includes(latest?.status)) schedulePoll(jobId);
     });
     actions.appendChild(retryBtn);
   }
 
   container.appendChild(actions);
+  syncActionState(jobId);
 
   // 文档预览（done）
   if (job.status === "done") {
     const { ok: reportOk, data: reportData } = await apiFetch(`/api/jobs/${jobId}/report`);
-    if (reportOk) {
+    // 等待期间详情可能已重建或切换到别的任务
+    if (reportOk && actions.isConnected && currentDetailId === jobId) {
       const previewSection = document.createElement("div");
       previewSection.className = "report-preview";
 
@@ -460,6 +480,46 @@ async function refreshDetail(jobId) {
     }
   }
   return job;
+}
+
+// 发送取消 / 重试请求并刷新详情，返回请求是否成功和最新任务；失败原因记入 actionError
+async function runJobAction(jobId, action, options, provider) {
+  actionError = null;
+  pendingActions.add(jobId);
+  syncActionState(jobId);
+  const { ok, data } = await apiFetch(`/api/jobs/${jobId}/${action}`, options);
+  if (!ok && currentDetailId === jobId) {
+    const message = friendlyError(data.error?.code, data.error?.message);
+    actionError = { jobId, message, provider };
+  }
+  syncActionState(jobId);
+  // 详情重建完才解除禁用，避免旧按钮在间隙里被再次点击
+  const latest = await refreshDetail(jobId);
+  pendingActions.delete(jobId);
+  // 不依赖重建：服务已停止时 refreshDetail 拿不到任务，这里也要恢复按钮
+  syncActionState(jobId);
+  return { ok, latest };
+}
+
+// 按当前状态更新详情里的失败提示和按钮可用性
+function syncActionState(jobId) {
+  if (currentDetailId !== jobId) return;
+  const container = document.getElementById("detail-content");
+  const actions = container.querySelector(".detail-actions");
+  if (!actions) return;
+  container.querySelector(".action-error")?.remove();
+  for (const el of actions.querySelectorAll("button, select")) {
+    el.disabled = pendingActions.has(jobId);
+  }
+  if (actionError?.jobId === jobId) {
+    const errEl = document.createElement("div");
+    errEl.className = "detail-error action-error";
+    errEl.setAttribute("role", "alert");
+    const msg = document.createElement("p");
+    msg.textContent = actionError.message;
+    errEl.appendChild(msg);
+    container.insertBefore(errEl, actions);
+  }
 }
 
 // ── 提交 ──────────────────────────────────────────────────────────────

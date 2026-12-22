@@ -129,10 +129,25 @@ def _assert_frames(
         assert (job_dir / f.path).is_file(), f"截图文件不存在：{f.path}"
 
 
-def test_youtube_download_subtitles_and_frames(tmp_path: Path) -> None:
+@pytest.fixture(scope="module")
+def youtube_sample(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, VideoMeta, DownloadedMedia]:
+    """YouTube 样例一轮只解析、下载一次，两个用例共用；返回（任务目录, 元数据, 文件）。
+
+    人机验证后的 skip / fail 也由 pytest 缓存，第二个用例不会再发请求。
+    """
+    root = tmp_path_factory.mktemp("youtube")
+    job_dir = root / "yt"
+    meta, media = _youtube_download(_settings(root), job_dir)
+    return job_dir, meta, media
+
+
+def test_youtube_download_subtitles_and_frames(
+    tmp_path: Path, youtube_sample: tuple[Path, VideoMeta, DownloadedMedia]
+) -> None:
     settings = _settings(tmp_path)
-    job_dir = tmp_path / "yt"
-    meta, media = _youtube_download(settings, job_dir)
+    job_dir, meta, media = youtube_sample
 
     assert meta.title
     assert meta.duration_s and meta.duration_s > 10
@@ -147,10 +162,12 @@ def test_youtube_download_subtitles_and_frames(tmp_path: Path) -> None:
 
 
 @pytest.mark.slow
-def test_youtube_speech_recognition(tmp_path: Path) -> None:
+def test_youtube_speech_recognition(
+    tmp_path: Path, youtube_sample: tuple[Path, VideoMeta, DownloadedMedia]
+) -> None:
     """不给字幕，强制走 faster-whisper（同时覆盖 PyAV 兼容性）。"""
     settings = _settings(tmp_path)
-    _, media = _youtube_download(settings, tmp_path / "yt")
+    _, _, media = youtube_sample
 
     no_subs = DownloadedMedia(video_path=media.video_path)
     transcript = MediaTranscriber(settings).transcribe(no_subs, _noop, CancelToken())
