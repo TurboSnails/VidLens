@@ -2,7 +2,7 @@
 
 import logging
 import threading
-import traceback
+import time
 from collections.abc import Mapping
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
@@ -172,6 +172,14 @@ class Pipeline:
     def run(self, job: Job, store: JobStore, cancel: CancelToken) -> None:
         """运行整个流水线；结束后（成功/失败/取消）更新 job 状态。"""
         job_dir = store.job_dir(job.id)
+        run_started = time.monotonic()
+        provider = job.llm_provider or self._settings.llm_provider
+        logger.info(
+            "任务开始：id=%s 平台=%s 模型=%s",
+            job.id,
+            job.platform.value,
+            _analysis_label(provider, self._settings),
+        )
 
         # 进度节流：同一整数不重复写（issue 8：加锁防并发竞态）
         last_pct: list[int] = [-1]
@@ -196,9 +204,16 @@ class Pipeline:
         def finish_stage(stage: JobStage) -> None:
             if stage in job.stage_timings:
                 timing = job.stage_timings[stage]
+                finished_at = datetime.now(UTC)
                 job.stage_timings[stage] = StageTiming(
                     started_at=timing.started_at,
-                    finished_at=datetime.now(UTC),
+                    finished_at=finished_at,
+                )
+                logger.info(
+                    "阶段结束：id=%s 阶段=%s 耗时=%.1f秒",
+                    job.id,
+                    stage.value,
+                    (finished_at - timing.started_at).total_seconds(),
                 )
             store.save(job)
 
@@ -425,7 +440,6 @@ class Pipeline:
 
             # ── 阶段 4：analyzing (70–95) ───────────────────────────
             start_stage(JobStage.ANALYZING)
-            provider = job.llm_provider or self._settings.llm_provider
             analyzer = self._analyzers.get(provider, self._analyzer)
             set_progress(70, JobStage.ANALYZING, f"正在用 {LLM_PROVIDER_NAMES[provider]} 分析…")
 
@@ -481,7 +495,7 @@ class Pipeline:
         except Exception as exc:
             from vidlens.models import JobError
 
-            logger.error("Pipeline 意外异常：%s", traceback.format_exc())
+            logger.error("任务意外异常：id=%s", job.id, exc_info=True)
             finish_open_stages()
             job.status = JobStatus.FAILED
             job.error = JobError(
@@ -489,6 +503,24 @@ class Pipeline:
                 message=f"内部错误（{type(exc).__name__}）",
             )
             store.save(job)
+
+        total_s = time.monotonic() - run_started
+        if job.status == JobStatus.FAILED and job.error is not None:
+            # 并行阶段共用 job.stage=transcribing，截帧失败按错误码区分
+            failed_stage = job.stage
+            if job.error.code == ErrorCode.FRAMES_FAILED:
+                failed_stage = JobStage.EXTRACTING_FRAMES
+            # 说明放最后：可能是多行，日志只写首行
+            logger.warning(
+                "任务结束：id=%s 状态=failed 阶段=%s 错误码=%s 总耗时=%.1f秒 说明=%s",
+                job.id,
+                failed_stage.value if failed_stage else "-",
+                job.error.code,
+                total_s,
+                job.error.message,
+            )
+        else:
+            logger.info("任务结束：id=%s 状态=%s 总耗时=%.1f秒", job.id, job.status.value, total_s)
 
         # issue 11a: 清理原视频（单独 try/except，不影响任务最终状态）
         # 没有可用媒体时（跳过了下载），残留的 media.json 已失效，一并删掉

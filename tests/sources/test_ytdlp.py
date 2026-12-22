@@ -9,7 +9,7 @@ import pytest
 
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, JobCancelled, VidLensError
-from vidlens.models import CancelToken, Platform, ResolvedLink
+from vidlens.models import CancelToken, Platform, ResolvedLink, VideoMeta
 from vidlens.sources.ytdlp import YtDlpSource
 
 # ---------------------------------------------------------------------------
@@ -1124,3 +1124,37 @@ class TestBilibiliErrorMessages:
         """不含「deleted」的地区限制仍按 GEO_RESTRICTED"""
         err = self._resolve_error("ERROR: This video is not available in your country")
         assert err.code == ErrorCode.GEO_RESTRICTED
+
+
+# ---------------------------------------------------------------------------
+# Scenario: 敏感信息不进日志（yt-dlp 不得绕过 logging 写标准错误）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["resolve", "download"])
+def test_real_ytdlp_error_prints_nothing(
+    path: str, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """真实 YoutubeDL 遇到不支持的链接：不联网、不输出链接，异常照常映射"""
+    url = "http://127.0.0.1:1/SECRET-PATH"
+    source = YtDlpSource(settings=Settings())
+
+    with pytest.raises(VidLensError) as exc_info:
+        if path == "resolve":
+            source.resolve(_make_link(url))
+        else:
+            meta = VideoMeta(url=url, platform=Platform.YOUTUBE)
+            source.download(meta, tmp_path, lambda f, m: None, CancelToken())
+
+    assert exc_info.value.code == ErrorCode.DOWNLOAD_FAILED
+    assert "No suitable extractor" in exc_info.value.message
+    captured = capfd.readouterr()
+    assert "SECRET-PATH" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("download", [False, True])
+def test_base_opts_discard_ytdlp_output(download: bool) -> None:
+    opts = YtDlpSource(settings=Settings())._base_opts(Platform.YOUTUBE, download=download)
+
+    for method in ("debug", "info", "warning", "error"):
+        getattr(opts["logger"], method)("https://youtu.be/abc")
