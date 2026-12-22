@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -168,6 +168,7 @@ def create_app(
             _manager.stop()
 
     app = FastAPI(title="VidLens", lifespan=lifespan)
+    app.state.manager = _manager
 
     # ── issue 12: 信任主机中间件（DNS rebinding 防护）────────────────────
     _allowed_hosts = ["127.0.0.1", "localhost"]
@@ -202,11 +203,11 @@ def create_app(
         input: str
         provider: str | None = None
 
-    class RetryBody(BaseModel):
+    class ProviderBody(BaseModel):
         provider: str | None = None
 
     @app.post("/api/jobs", status_code=201)
-    async def create_job(body: SubmitBody) -> JSONResponse:
+    def create_job(body: SubmitBody) -> JSONResponse:
         try:
             provider = _parse_provider(body.provider)
             job = _manager.submit(body.input, provider)
@@ -214,10 +215,11 @@ def create_app(
             return _error_response(exc.code, exc.message)
         return JSONResponse(job.model_dump(mode="json"), status_code=201)
 
+    # 读写任务目录或等待任务锁的接口用 sync def，由 FastAPI 放入线程池
     @app.get("/api/jobs")
-    async def list_jobs() -> JSONResponse:
-        jobs = _manager.list()
-        return JSONResponse({"jobs": [j.model_dump(mode="json") for j in jobs]})
+    def list_jobs(limit: int = Query(50, ge=1)) -> JSONResponse:
+        jobs, total = _manager.list_page(limit)
+        return JSONResponse({"jobs": [j.model_dump(mode="json") for j in jobs], "total": total})
 
     @app.get("/api/jobs/{job_id}")
     async def get_job(job_id: str) -> JSONResponse:
@@ -228,7 +230,7 @@ def create_app(
         return JSONResponse(job.model_dump(mode="json"))
 
     @app.post("/api/jobs/{job_id}/cancel")
-    async def cancel_job(job_id: str) -> JSONResponse:
+    def cancel_job(job_id: str) -> JSONResponse:
         try:
             job = _manager.cancel(job_id)
         except VidLensError as exc:
@@ -236,13 +238,38 @@ def create_app(
         return JSONResponse(job.model_dump(mode="json"))
 
     @app.post("/api/jobs/{job_id}/retry")
-    async def retry_job(job_id: str, body: RetryBody | None = None) -> JSONResponse:
+    def retry_job(job_id: str, body: ProviderBody | None = None) -> JSONResponse:
         try:
             provider = _parse_provider(body.provider if body is not None else None)
             job = _manager.retry(job_id, provider)
         except VidLensError as exc:
             return _error_response(exc.code, exc.message)
         return JSONResponse(job.model_dump(mode="json"))
+
+    @app.post("/api/jobs/{job_id}/reanalyze", status_code=201)
+    def reanalyze_job(job_id: str, body: ProviderBody | None = None) -> JSONResponse:
+        try:
+            provider = _parse_provider(body.provider if body is not None else None)
+            job = _manager.reanalyze(job_id, provider)
+        except VidLensError as exc:
+            return _error_response(exc.code, exc.message)
+        return JSONResponse(job.model_dump(mode="json"), status_code=201)
+
+    @app.get("/api/jobs/{job_id}/versions")
+    def list_versions(job_id: str) -> JSONResponse:
+        try:
+            jobs = _manager.versions(job_id)
+        except VidLensError as exc:
+            return _error_response(exc.code, exc.message)
+        return JSONResponse({"jobs": [j.model_dump(mode="json") for j in jobs]})
+
+    @app.delete("/api/jobs/{job_id}", status_code=204)
+    def delete_job(job_id: str) -> Response:
+        try:
+            _manager.delete(job_id)
+        except VidLensError as exc:
+            return _error_response(exc.code, exc.message)
+        return Response(status_code=204)
 
     # issue 9: 改为 sync def，FastAPI 自动放入线程池
     @app.get("/api/jobs/{job_id}/report")
