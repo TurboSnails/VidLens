@@ -4,8 +4,8 @@ import errno
 import io
 import logging
 import re
-import sys
 import socket
+import sys
 from collections.abc import Callable, Iterator
 
 import pytest
