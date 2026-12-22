@@ -20,4 +20,4 @@
 
 - [x] 2.1 [infra] 本机门禁：ruff、format、mypy、pytest、`node --check`、`openspec validate --strict`。依赖：1.1–1.4。
 - [x] 2.2 [e2e] 浏览器实测取消、重试失败时的提示。依赖：1.3。
-- [ ] 2.3 [infra] 独立审查与 CI；写 `verification.md`。依赖：2.1、2.2。
+- [x] 2.3 [infra] 独立审查与 CI；写 `verification.md`。依赖：2.1、2.2。
