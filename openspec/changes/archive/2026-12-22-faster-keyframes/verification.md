@@ -27,7 +27,7 @@
 
 ## 门禁
 
-见 PR 的 CI；本机 ruff、format、mypy、pytest、`openspec validate --strict` 通过。
+PR #36 的 ci 与 canary 在 Ubuntu、macOS 上全部通过；本机 ruff、format、mypy、pytest、`openspec validate --strict` 通过。
 
 ## 未验证
 
