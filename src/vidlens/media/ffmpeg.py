@@ -6,7 +6,9 @@ detect_scenes 和 grab_frame 支持可选取消（CancelToken）。
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import re
 import subprocess
 import threading
@@ -15,6 +17,11 @@ from pathlib import Path
 
 from vidlens.errors import ErrorCode, JobCancelled, VidLensError
 from vidlens.models import CancelToken
+
+logger = logging.getLogger(__name__)
+
+# 场景检测输出的灰度缩略图边长（像素），每张 THUMB_SIZE² 字节
+THUMB_SIZE = 64
 
 
 def _run(
@@ -106,29 +113,79 @@ def has_audio(path: Path) -> bool:
         return False
 
 
+def _single_av_stream(path: Path) -> bool:
+    """是否恰有一条视频流（封面图除外）且至多一条音轨；探测失败返回 False。
+
+    只有这样，缩略图滤镜图的显式选流才必然与 ffmpeg 默认选流一致。
+    """
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "quiet",
+                "-print_format",
+                "json",
+                "-show_entries",
+                "stream=codec_type:stream_disposition=attached_pic",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+            check=False,
+        )
+        streams = json.loads(result.stdout)["streams"]
+        video = sum(
+            s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
+            for s in streams
+        )
+        audio = sum(s.get("codec_type") == "audio" for s in streams)
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return result.returncode == 0 and video == 1 and audio <= 1
+
+
+class SceneTimeoutError(VidLensError):
+    """场景检测超过总时限（与其他检测失败区分，超时后不再重试）。"""
+
+
 def detect_scenes(
     path: Path,
     threshold: float,
     cancel: CancelToken | None = None,
     timeout: float | None = None,
+    thumbs_path: Path | None = None,
 ) -> list[float]:
     """用 ffmpeg 场景切换滤镜检测切换时间点（秒）。
 
     使用 ``select='gt(scene,T)',showinfo`` 解析 stderr 中的 pts_time。
     支持取消（``cancel``）和超时（``timeout``）：触发时 kill 子进程。
     取消抛 ``JobCancelled``；超时抛 ``VidLensError(FRAMES_FAILED)``。
+
+    给出 ``thumbs_path`` 时，同一进程按切换点顺序写入灰度缩略图
+    （裸数据，每张 ``THUMB_SIZE``×``THUMB_SIZE`` 字节）。多视频流或多音轨的文件
+    不输出缩略图。切换时间与是否输出缩略图无关。
     """
     effective_timeout = timeout if timeout is not None else 300.0
-    args = [
-        "ffmpeg",
-        "-i",
-        str(path),
-        "-vf",
-        f"select='gt(scene,{threshold})',showinfo",
-        "-f",
-        "null",
-        "-",
-    ]
+    select = f"select='gt(scene,{threshold})',showinfo"
+    args = ["ffmpeg", "-nostdin", "-i", str(path)]
+    if thumbs_path is not None and _single_av_stream(path):
+        # 音轨必须留在第一个输出里：TS 等格式按所用流中最早的起始时间归零，
+        # 丢掉音轨（如 -an）会使 pts_time 偏移。用 split 只做一次场景检测。
+        # 缩略图一路重排为每 1000 秒一帧，避免时长较长的末帧被复制；帧时长超过
+        # 约 1100 秒或中途改变分辨率时数量仍会对不上，由调用方的大小检查拦下。
+        # 不用 -fps_mode，以兼容旧版 ffmpeg。
+        graph = (
+            f"[0:V:0]{select},split[cuts][small];"
+            f"[small]settb=1,setpts=N*1000/TB,"
+            f"scale={THUMB_SIZE}:{THUMB_SIZE}:flags=area,format=gray[thumbs]"
+        )
+        args += ["-filter_complex", graph]
+        args += ["-map", "[cuts]", "-map", "0:a?", "-f", "null", "-"]
+        args += ["-map", "[thumbs]", "-r", "1/1000", "-f", "rawvideo", "-y", str(thumbs_path)]
+    else:
+        args += ["-vf", select, "-f", "null", "-"]
     try:
         proc = subprocess.Popen(
             args,
@@ -153,20 +210,22 @@ def detect_scenes(
     poll_interval = 0.2
     start = time.monotonic()
 
-    while True:
-        retcode = proc.poll()
-        if retcode is not None:
-            break
-        elapsed = time.monotonic() - start
-        if elapsed >= effective_timeout:
+    try:
+        while True:
+            retcode = proc.poll()
+            if retcode is not None:
+                break
+            elapsed = time.monotonic() - start
+            if elapsed >= effective_timeout:
+                raise SceneTimeoutError(ErrorCode.FRAMES_FAILED, "场景检测超时")
+            if cancel is not None and cancel.cancelled:
+                raise JobCancelled()
+            time.sleep(poll_interval)
+    finally:
+        # 任何退出路径都不留下仍在写缩略图的子进程
+        if proc.poll() is None:
             proc.kill()
             proc.wait()
-            raise VidLensError(ErrorCode.FRAMES_FAILED, "场景检测超时")
-        if cancel is not None and cancel.cancelled:
-            proc.kill()
-            proc.wait()
-            raise JobCancelled()
-        time.sleep(poll_interval)
 
     reader.join(timeout=5.0)
 
@@ -185,6 +244,14 @@ def detect_scenes(
             times.append(float(m.group(1)))
         except ValueError:
             continue
+    if thumbs_path is not None and times != sorted(times):
+        # 时间戳乱序时缩略图顺序无法与排序后的时间对应，丢弃缩略图
+        try:
+            thumbs_path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("无法删除乱序的缩略图")
+            with contextlib.suppress(OSError):
+                thumbs_path.write_bytes(b"")
     return sorted(times)
 
 
