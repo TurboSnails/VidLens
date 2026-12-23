@@ -474,16 +474,23 @@ class FfmpegFrameExtractor:
         grabbed: dict[float, Path] = {}
         names = {t: f"_cand_{i:03d}.jpg" for i, t in enumerate(candidates)}
 
+        last_failure = ""
+
         def _grab(t: float, name: str) -> bool:
+            nonlocal last_failure
             cancel.raise_if_cancelled()
             cand_path = frames_dir / name
             try:
                 actual_grab(video_path, t, cand_path, 1280)
             except (VidLensError, OSError) as exc:
                 logger.warning("截图失败，跳过 t=%.3f：%s", t, exc)
+                # OSError 的文本带本机路径，只取系统说明
+                text = exc.message if isinstance(exc, VidLensError) else exc.strerror
+                last_failure = f"：{text}" if text else ""
                 return False
             if not cand_path.exists():
                 logger.warning("grab_frame 未抛异常但文件不存在，跳过 t=%.3f", t)
+                last_failure = "：ffmpeg 未生成截图"
                 return False
             grabbed[t] = cand_path
             return True
@@ -579,7 +586,9 @@ class FfmpegFrameExtractor:
                     final_times.append(t_clamped)
 
         if not final_times:
-            raise VidLensError(ErrorCode.FRAMES_FAILED, "所有帧截图均失败，无法提取关键帧")
+            raise VidLensError(
+                ErrorCode.FRAMES_FAILED, f"所有帧截图均失败，无法提取关键帧{last_failure}"
+            )
 
         # 6. 重命名入选文件；删除未入选的文件
         frames: list[Frame] = []

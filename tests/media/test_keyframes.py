@@ -1360,7 +1360,10 @@ class TestDetectionDegradation:
         thumbs = tmp_path / "thumbs.raw"
 
         class FakeProc:
-            stderr: ClassVar = ["pts_time:2 \n", "pts_time:1 \n"]
+            stderr: ClassVar = [
+                f"[Parsed_showinfo_1 @ 0x1] [info] n:{i} pts:{t} pts_time:{t} duration:1\n"
+                for i, t in enumerate((2, 1))
+            ]
 
             def __init__(self, *args: Any, **kwargs: Any) -> None:
                 thumbs.write_bytes(b"x" * 2 * _THUMB_BYTES)

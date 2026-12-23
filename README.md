@@ -57,7 +57,7 @@ VidLens 是一个跨平台的视频内容分析工具。输入视频链接，自
 
 ## 🚀 快速开始
 
-前置条件：macOS 或 Linux，已安装 [uv](https://docs.astral.sh/uv/)、ffmpeg（含 ffprobe）、Node.js（yt-dlp 处理 YouTube 时需要 JS 运行时）。
+前置条件：macOS 或 Linux，已安装 [uv](https://docs.astral.sh/uv/)、ffmpeg 4.0 及以上（含 ffprobe）、Node.js（yt-dlp 处理 YouTube 时需要 JS 运行时）。
 
 ```bash
 # 1. 安装依赖
@@ -135,6 +135,7 @@ key 只写在本机 env 文件中，不要提交到仓库，也不要贴到聊�
 - **视频号 / 小红书视频怎么分析**：在手机或电脑上把视频保存为文件（或录屏），拖到网页的上传区域。上传的是副本，任务完成后自动删除（设置 `VIDLENS_KEEP_VIDEO=1` 可保留），原文件不受影响。
 - **分析阶段提示未配置凭据**：按错误说明配置对应模型（Codex：`codex login`；Gemini：env 文件写入 `GEMINI_API_KEY` 后 `restart`；Claude：`ant auth login` 或 `ANTHROPIC_API_KEY`），然后在网页上点「重试」；也可以在重试旁换一个已配置的模型。
 - **Gemini 提示免费额度或频率已达上限**：稍后再试，或换 Codex / Claude 重试。
+- **启动时提示数据目录正在被另一个 VidLens 使用**：已有一个服务在运行（如常驻服务），直接打开它的网页即可；确实要同时运行两个时，用 `VIDLENS_DATA_DIR` 和 `VIDLENS_PORT` 给第二个指定另外的目录与端口。
 
 ## 🧑‍💻 开发
 
