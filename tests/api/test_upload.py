@@ -135,7 +135,9 @@ def _probe_audio(seconds: float | None) -> Callable[[Path], MediaProbe]:
 
 def test_upload_success_201(settings: Settings, store: JobStore) -> None:
     """Scenario: 上传 mp4 成功 → 201 + platform=local"""
-    with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_ok):
+    # 不进入 with：工作线程不启动，任务必然停在 queued，不受执行快慢影响
+    c = _make_client(settings, store)
+    with patch("vidlens.api.app.probe_media", _probe_ok):
         resp = c.post(
             "/api/uploads",
             content=b"fake video content",
@@ -363,6 +365,8 @@ def test_health_has_upload_fields(client: TestClient) -> None:
 def test_upload_multi_batch_content_intact(settings: Settings, store: JobStore) -> None:
     """超过写盘批量（4 MB）的上传按字节原样落盘到任务目录。"""
     payload = bytes(range(256)) * (9 * _MB // 256) + b"tail-bytes"
+    # 默认任务完成后会删除上传副本，保留它以免与流水线抢时间
+    settings = settings.model_copy(update={"keep_video": True})
     with _make_client(settings, store) as c, patch("vidlens.api.app.probe_media", _probe_ok):
         resp = c.post("/api/uploads", content=payload, headers={"X-Filename": "big.mp4"})
     assert resp.status_code == 201

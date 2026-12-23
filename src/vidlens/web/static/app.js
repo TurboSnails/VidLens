@@ -119,6 +119,8 @@ async function apiFetch(path, options = {}) {
       headers: { "Content-Type": "application/json" },
       ...options,
     });
+    // 204（删除成功）没有响应体
+    if (resp.status === 204) return { ok: true, status: 204, data: {} };
     let data;
     try {
       data = await resp.json();
@@ -161,6 +163,7 @@ async function checkHealth() {
       llmState.providers = data.llm_providers;
       llmState.defaultProvider = data.llm_provider || null;
       initProviderSelect();
+      loadJobList(); // 列表里的模型名依赖这份数据
     }
     if (!data.llm_configured) {
       warnings.push(
@@ -219,15 +222,42 @@ function updateUploadHint() {
 
 // ── 任务列表 ──────────────────────────────────────────────────────────
 let currentDetailId = null;
+let shownDetailId = null; // #detail-content 里的内容属于哪个任务
 // issue 10: 每个任务 ID 独立的轮询计时器
 const pollTimers = {};
+// 取消 / 重试的状态：详情会被自动刷新重建，所以存在模块级变量里
+let actionError = null; // {jobId, message, provider?}
+const pendingActions = new Set(); // 请求进行中的任务 ID
+let confirmDeleteId = null; // 正在显示删除确认条的任务 ID
+let versionsCache = null; // {jobId, ended, request}：打开时取一次，任务结束时再取一次
+const ENDED_STATUSES = ["done", "failed", "cancelled"];
+// 详情到这些状态就不再轮询；deleted 是任务返回 404 时的本地状态
+const STOP_STATUSES = [...ENDED_STATUSES, "deleted"];
+
+// 任务列表：每次「显示更多」加一页，自动刷新沿用当前数量
+const PAGE_SIZE = 50;
+let jobLimit = PAGE_SIZE;
+let listRequestSeq = 0;
+let listRenderedSeq = 0;
 
 async function loadJobList() {
-  const { ok, data } = await apiFetch("/api/jobs");
-  if (!ok) return;
+  const seq = ++listRequestSeq;
+  const { ok, data } = await apiFetch(`/api/jobs?limit=${jobLimit}`);
+  // 丢弃晚到的旧响应，避免列表缩回去或让删掉的任务重新出现
+  if (!ok || seq < listRenderedSeq) return;
+  listRenderedSeq = seq;
+
+  document
+    .getElementById("show-more")
+    .classList.toggle("hidden", !(data.total > (data.jobs || []).length));
 
   const container = document.getElementById("jobs-list");
   const jobs = data.jobs || [];
+
+  // 焦点在卡片上时，重绘后放回同一任务的卡片
+  const focusedId = container.contains(document.activeElement)
+    ? document.activeElement.dataset.jobId
+    : null;
 
   if (jobs.length === 0) {
     container.innerHTML = "";
@@ -242,6 +272,7 @@ async function loadJobList() {
   for (const job of jobs) {
     const card = buildJobCard(job);
     container.appendChild(card);
+    if (job.id === focusedId) card.focus({ preventScroll: true });
   }
 }
 
@@ -249,6 +280,9 @@ function buildJobCard(job) {
   const card = document.createElement("div");
   card.className = `job-card status-${job.status}`;
   card.dataset.jobId = job.id;
+  // 卡片内只有文字和进度条，整张卡片当按钮用，读屏名称取自这些文字
+  card.setAttribute("role", "button");
+  card.tabIndex = 0;
 
   const title = document.createElement("div");
   title.className = "job-title";
@@ -266,6 +300,9 @@ function buildJobCard(job) {
   if (job.video_type) {
     meta.textContent += ` · ${job.video_type === "project" ? "项目型" : "内容型"}`;
   }
+  if (job.llm_provider) {
+    meta.textContent += ` · ${providerName(job.llm_provider)}`;
+  }
 
   const time = document.createElement("div");
   time.className = "job-time";
@@ -281,6 +318,14 @@ function buildJobCard(job) {
   }
 
   card.addEventListener("click", () => openDetail(job.id));
+  card.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault(); // 空格不滚动页面
+    if (e.repeat) return;
+    openDetail(job.id);
+    // 详情在列表之后，把焦点移过去，不必再 Tab 过其余卡片
+    document.getElementById("detail-heading").focus();
+  });
   return card;
 }
 
@@ -297,22 +342,61 @@ function buildProgressBar(progress) {
 // ── 任务详情 ──────────────────────────────────────────────────────────
 async function openDetail(jobId) {
   currentDetailId = jobId;
+  if (actionError?.jobId !== jobId) actionError = null;
+  if (confirmDeleteId !== jobId) confirmDeleteId = null;
+  versionsCache = null;
   document.getElementById("job-detail").classList.remove("hidden");
+  if (shownDetailId !== jobId) showDetailPlaceholder(jobId);
   const job = await refreshDetail(jobId);
+  if (currentDetailId !== jobId) return; // 已切走，不为旧任务发起轮询
   // 已结束的任务不再轮询：避免重绘清掉用户在重试下拉框里的选择
-  if (!job || !["done", "failed", "cancelled"].includes(job.status)) {
+  if (!job || !STOP_STATUSES.includes(job.status)) {
     schedulePoll(jobId);
   }
+}
+
+// 切换任务时立即换掉旧内容，避免在新任务加载完之前操作到旧任务
+function showDetailPlaceholder(jobId) {
+  const el = document.createElement("p");
+  el.className = "detail-status"; // 轮询失败时会在这里显示连接中断
+  el.textContent = "加载中…";
+  document.getElementById("detail-content").replaceChildren(el);
+  shownDetailId = jobId;
 }
 
 function closeDetail() {
   document.getElementById("job-detail").classList.add("hidden");
   currentDetailId = null;
-  // issue 10: 清理所有轮询计时器
+  actionError = null;
+  confirmDeleteId = null;
+  versionsCache = null;
+  clearPollTimers();
+  // 清掉内容，重新打开时不闪现旧的确认条和按钮
+  document.getElementById("detail-content").replaceChildren();
+  shownDetailId = null;
+}
+
+// issue 10: 清理所有轮询计时器
+function clearPollTimers() {
   for (const id of Object.keys(pollTimers)) {
     clearTimeout(pollTimers[id]);
     delete pollTimers[id];
   }
+}
+
+// 任务已在别处删除：换掉详情内容，停止轮询
+function showDeleted(jobId) {
+  clearPollTimers();
+  versionsCache = null;
+  actionError = null;
+  confirmDeleteId = null;
+  const el = document.createElement("p");
+  el.className = "detail-status";
+  el.setAttribute("role", "alert");
+  el.textContent = "任务已被删除";
+  document.getElementById("detail-content").replaceChildren(el);
+  shownDetailId = jobId;
+  loadJobList();
 }
 
 // issue 6: 轮询出错时继续，显示连接中断提示
@@ -323,8 +407,12 @@ function schedulePoll(jobId) {
     if (currentDetailId !== jobId) return;
     let job = null;
     try {
-      const { ok, data } = await apiFetch(`/api/jobs/${jobId}`);
+      const { ok, status, data } = await apiFetch(`/api/jobs/${jobId}`);
       if (currentDetailId !== jobId) return; // issue 10: 切换后丢弃
+      if (status === 404) {
+        showDeleted(jobId);
+        return;
+      }
       if (!ok) {
         // issue 6: 显示重试提示，继续轮询
         const statusEl = document.querySelector(".detail-status");
@@ -339,11 +427,13 @@ function schedulePoll(jobId) {
       return;
     }
 
-    await refreshDetail(jobId);
+    // 以重绘时拿到的状态为准，否则任务刚结束时还会多轮询一次、清掉详情里的操作
+    const latest = await refreshDetail(jobId);
     if (currentDetailId !== jobId) return; // issue 10: 再次检查
     await loadJobList();
 
-    if (job.status !== "done" && job.status !== "failed" && job.status !== "cancelled") {
+    // latest 为 null 表示重绘没拿到任务：页面还是旧内容，继续轮询
+    if (!latest || !STOP_STATUSES.includes(latest.status)) {
       schedulePoll(jobId);
     } else {
       delete pollTimers[jobId];
@@ -352,10 +442,18 @@ function schedulePoll(jobId) {
 }
 
 async function refreshDetail(jobId) {
-  const { ok, data: job } = await apiFetch(`/api/jobs/${jobId}`);
+  const { ok, status, data: job } = await apiFetch(`/api/jobs/${jobId}`);
+  if (currentDetailId !== jobId) return null; // 已切换任务时不渲染
+  if (status === 404) {
+    showDeleted(jobId);
+    return { status: "deleted" };
+  }
   if (!ok) return null;
 
   const container = document.getElementById("detail-content");
+  const focusedVersion = container.contains(document.activeElement)
+    ? document.activeElement.dataset.versionId
+    : null;
   container.innerHTML = "";
 
   // 基本信息
@@ -422,8 +520,7 @@ async function refreshDetail(jobId) {
     cancelBtn.className = "btn btn-danger";
     cancelBtn.textContent = "取消";
     cancelBtn.addEventListener("click", async () => {
-      await apiFetch(`/api/jobs/${jobId}/cancel`, { method: "POST" });
-      await refreshDetail(jobId);
+      await runJobAction(jobId, "cancel", { method: "POST" });
       await loadJobList();
     });
     actions.appendChild(cancelBtn);
@@ -436,7 +533,9 @@ async function refreshDetail(jobId) {
       retrySelect = document.createElement("select");
       retrySelect.className = "llm-select";
       retrySelect.setAttribute("aria-label", "重试使用的分析模型");
-      fillProviderSelect(retrySelect, job.llm_provider || llmState.defaultProvider);
+      // 重试失败后保留用户所选的模型
+      const chosen = actionError?.jobId === jobId ? actionError.provider : null;
+      fillProviderSelect(retrySelect, chosen || job.llm_provider || llmState.defaultProvider);
       actions.appendChild(retrySelect);
     }
     const retryBtn = document.createElement("button");
@@ -447,20 +546,46 @@ async function refreshDetail(jobId) {
       if (retrySelect && retrySelect.value) {
         options.body = JSON.stringify({ provider: retrySelect.value });
       }
-      await apiFetch(`/api/jobs/${jobId}/retry`, options);
-      await refreshDetail(jobId);
+      const { ok, latest } = await runJobAction(jobId, "retry", options, retrySelect?.value);
       await loadJobList();
-      schedulePoll(jobId);
+      // 重试被拒但任务实际在运行（如已在另一台设备上重试）时，也要继续轮询
+      if (ok || ["queued", "running"].includes(latest?.status)) schedulePoll(jobId);
     });
     actions.appendChild(retryBtn);
   }
 
+  if (job.status === "done") addReanalyzeControls(actions, job);
+
+  const ended = ENDED_STATUSES.includes(job.status);
+  let deleteBtn = null;
+  if (ended) {
+    deleteBtn = document.createElement("button");
+    deleteBtn.className = "btn btn-danger-outline delete-btn";
+    deleteBtn.textContent = "删除";
+    deleteBtn.setAttribute("aria-expanded", "false");
+    actions.appendChild(deleteBtn);
+  } else {
+    // 任务又在运行（如已在别处重试）：收起确认条
+    confirmDeleteId = null;
+  }
+
   container.appendChild(actions);
+  if (deleteBtn) {
+    deleteBtn.addEventListener("click", () => {
+      if (confirmDeleteId === jobId) return;
+      confirmDeleteId = jobId;
+      showDeleteConfirm(jobId, deleteBtn).querySelector(".delete-back").focus();
+    });
+    if (confirmDeleteId === jobId) showDeleteConfirm(jobId, deleteBtn);
+  }
+  syncActionState(jobId);
+  addVersions(container, jobId, ended, focusedVersion);
 
   // 文档预览（done）
   if (job.status === "done") {
     const { ok: reportOk, data: reportData } = await apiFetch(`/api/jobs/${jobId}/report`);
-    if (reportOk) {
+    // 等待期间详情可能已重建或切换到别的任务
+    if (reportOk && actions.isConnected && currentDetailId === jobId) {
       const previewSection = document.createElement("div");
       previewSection.className = "report-preview";
 
@@ -481,6 +606,255 @@ async function refreshDetail(jobId) {
     }
   }
   return job;
+}
+
+// 已完成的任务：换一个模型重新分析，生成新任务
+function addReanalyzeControls(actions, job) {
+  let select = null;
+  if (llmState.providers.length > 0) {
+    select = document.createElement("select");
+    select.className = "llm-select";
+    select.setAttribute("aria-label", "重新分析使用的分析模型");
+    const own = job.llm_provider || llmState.defaultProvider;
+    const other = llmState.providers.find((p) => p.configured && p.id !== own);
+    const chosen = actionError?.jobId === job.id ? actionError.provider : null;
+    fillProviderSelect(select, chosen || other?.id || own);
+    actions.appendChild(select);
+  }
+  const button = document.createElement("button");
+  button.className = "btn btn-primary reanalyze-btn";
+  button.textContent = "重新分析";
+  button.addEventListener("click", async () => {
+    const options = { method: "POST" };
+    if (select?.value) options.body = JSON.stringify({ provider: select.value });
+    // 按钮禁用后焦点会丢，所以先记下来
+    const hadFocus = actions.contains(document.activeElement);
+    const { ok } = await runJobAction(job.id, "reanalyze", options, select?.value, async (created) => {
+      await loadJobList();
+      // 请求期间已切到别的任务或关闭详情时，不抢走当前视图
+      if (currentDetailId !== job.id) return;
+      const moveFocus = hadFocus && focusLeftInDetail();
+      openDetail(created.id);
+      if (moveFocus) document.getElementById("detail-heading").focus();
+    });
+    if (!ok && currentDetailId === job.id && hadFocus && focusLeftInDetail()) {
+      document.querySelector("#detail-content .reanalyze-btn")?.focus();
+    }
+  });
+  actions.appendChild(button);
+}
+
+// 焦点仍在详情里（或因元素被禁用、替换而落到 body）：用户没有移到别处
+function focusLeftInDetail() {
+  const el = document.activeElement;
+  return !el || el === document.body || document.getElementById("detail-content").contains(el);
+}
+
+// 删除前的页面内确认条
+function showDeleteConfirm(jobId, deleteBtn) {
+  const box = document.createElement("div");
+  box.className = "delete-confirm";
+  box.setAttribute("role", "alertdialog");
+  box.setAttribute("aria-labelledby", "delete-confirm-title");
+  box.setAttribute("aria-describedby", "delete-confirm-text");
+
+  const title = document.createElement("p");
+  title.id = "delete-confirm-title";
+  title.className = "delete-confirm-title";
+  title.textContent = "删除这个任务？";
+  const text = document.createElement("p");
+  text.id = "delete-confirm-text";
+  text.textContent = "将删除它的文档、截图与保留的视频，删除后不可恢复。";
+
+  const confirmBtn = document.createElement("button");
+  confirmBtn.className = "btn btn-danger delete-ok";
+  confirmBtn.textContent = "确认删除";
+  const backBtn = document.createElement("button");
+  backBtn.className = "btn btn-secondary delete-back";
+  backBtn.textContent = "返回";
+  const row = document.createElement("div");
+  row.className = "delete-confirm-actions";
+  row.append(confirmBtn, backBtn);
+  box.append(title, text, row);
+
+  const dismiss = () => {
+    if (pendingActions.has(jobId)) return;
+    confirmDeleteId = null;
+    if (actionError?.jobId === jobId) actionError = null;
+    box.remove();
+    deleteBtn.setAttribute("aria-expanded", "false");
+    syncActionState(jobId);
+    deleteBtn.focus();
+  };
+  backBtn.addEventListener("click", dismiss);
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") dismiss();
+  });
+  confirmBtn.addEventListener("click", () => deleteJob(jobId));
+
+  deleteBtn.setAttribute("aria-expanded", "true");
+  deleteBtn.closest(".detail-actions").after(box);
+  return box;
+}
+
+async function deleteJob(jobId) {
+  const { ok, latest } = await runJobAction(jobId, "", { method: "DELETE" }, undefined, async () => {
+    if (currentDetailId === jobId) {
+      closeDetail();
+      // 详情里的焦点元素已消失，移到任务列表标题
+      document.getElementById("jobs-heading").focus();
+    }
+    await loadJobList();
+  });
+  if (ok || currentDetailId !== jobId) return;
+  document.querySelector("#detail-content .delete-ok")?.focus();
+  // 删除被拒且任务实际在运行时，继续轮询
+  if (["queued", "running"].includes(latest?.status)) schedulePoll(jobId);
+}
+
+// 同一视频的其他分析版本；不阻塞详情的其余部分
+function addVersions(container, jobId, ended, focusedVersion) {
+  const section = document.createElement("div");
+  section.className = "detail-versions hidden";
+  container.appendChild(section);
+
+  if (versionsCache?.jobId !== jobId || versionsCache.ended !== ended) {
+    versionsCache = { jobId, ended, request: apiFetch(`/api/jobs/${jobId}/versions`) };
+  }
+  const cache = versionsCache;
+  cache.request.then(({ ok, data }) => {
+    if (!ok) {
+      // 已结束的任务下次重绘再取；运行中的不逐次重试，结束时反正会再取
+      if (ended && versionsCache === cache) versionsCache = null;
+      return;
+    }
+    if (currentDetailId !== jobId || !section.isConnected) return;
+    cache.jobs = data.jobs || [];
+    renderVersions(section, jobId, cache.jobs);
+    // 详情重绘前焦点在某个版本按钮上：放回去
+    if (focusedVersion && document.activeElement === document.body) {
+      section.querySelector(`[data-version-id="${CSS.escape(focusedVersion)}"]`)?.focus({ preventScroll: true });
+    }
+  });
+}
+
+// 原地更新版本按钮：保留已有节点，停在上面的焦点不丢
+function renderVersions(section, jobId, jobs) {
+  const others = jobs.filter((v) => v.id !== jobId);
+  const hadFocus = section.contains(document.activeElement);
+
+  if (!section.firstChild) {
+    const heading = document.createElement("h3");
+    heading.textContent = "其他版本";
+    section.append(heading, document.createElement("ul"));
+  }
+  const list = section.querySelector("ul");
+  const buttons = new Map(
+    [...list.querySelectorAll(".version-item")].map((el) => [el.dataset.versionId, el])
+  );
+  // 先移除已删除的版本，剩下的顺序不变，不必挪动节点
+  for (const [id, el] of buttons) {
+    if (!others.some((v) => v.id === id)) el.parentElement.remove();
+  }
+
+  others.forEach((v, index) => {
+    let button = buttons.get(v.id);
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-sm version-item";
+      button.dataset.versionId = v.id;
+      button.addEventListener("click", () => {
+        document.getElementById("detail-heading").focus();
+        openDetail(v.id);
+      });
+      const item = document.createElement("li");
+      item.appendChild(button);
+      list.insertBefore(item, list.children[index] || null);
+    }
+    const model = v.llm_provider ? providerName(v.llm_provider) : "默认模型";
+    const created = new Date(v.created_at).toLocaleString("zh-CN");
+    button.textContent = `${model} · ${created} · ${STATUS_NAMES[v.status] || v.status}`;
+  });
+  section.classList.toggle("hidden", others.length === 0);
+
+  // 停着焦点的版本被删掉了
+  if (hadFocus && !section.contains(document.activeElement)) {
+    (list.querySelector(".version-item") || document.getElementById("detail-heading")).focus();
+  }
+}
+
+// 随列表的定时刷新更新其他版本的状态；全部结束后不再请求
+async function refreshVersions() {
+  const cache = versionsCache;
+  if (!cache || cache.jobId !== currentDetailId || cache.refreshing) return;
+  const unfinished = (v) => v.id !== cache.jobId && !ENDED_STATUSES.includes(v.status);
+  if (!cache.jobs?.some(unfinished)) return;
+
+  cache.refreshing = true;
+  const result = await apiFetch(`/api/jobs/${cache.jobId}/versions`);
+  cache.refreshing = false;
+  // 期间切换、关闭或重新取过版本列表则丢弃；其余失败保留旧内容
+  if (versionsCache !== cache || currentDetailId !== cache.jobId) return;
+  if (result.status === 404) versionsCache = null; // 当前任务已在别处删除，不再请求
+  if (!result.ok) return;
+  cache.jobs = result.data.jobs || [];
+  cache.request = Promise.resolve(result); // 之后的重绘用新数据
+  const section = document.querySelector("#detail-content .detail-versions");
+  if (section) renderVersions(section, cache.jobId, cache.jobs);
+}
+
+// 发送取消 / 重试请求并刷新详情，返回请求是否成功和最新任务；失败原因记入 actionError
+// 重新分析和删除也走这里：传 onSuccess 时，成功后交给它处理，不再重绘原任务
+async function runJobAction(jobId, action, options, provider, onSuccess) {
+  actionError = null;
+  pendingActions.add(jobId);
+  syncActionState(jobId);
+  const path = action ? `/api/jobs/${jobId}/${action}` : `/api/jobs/${jobId}`;
+  const { ok, data } = await apiFetch(path, options);
+  if (ok && onSuccess) {
+    try {
+      await onSuccess(data);
+    } finally {
+      pendingActions.delete(jobId);
+      syncActionState(jobId);
+    }
+    return { ok, latest: null };
+  }
+  if (!ok && currentDetailId === jobId) {
+    const message = friendlyError(data.error?.code, data.error?.message);
+    actionError = { jobId, message, provider };
+  }
+  syncActionState(jobId);
+  // 详情重建完才解除禁用，避免旧按钮在间隙里被再次点击
+  const latest = await refreshDetail(jobId);
+  pendingActions.delete(jobId);
+  // 不依赖重建：服务已停止时 refreshDetail 拿不到任务，这里也要恢复按钮
+  syncActionState(jobId);
+  return { ok, latest };
+}
+
+// 按当前状态更新详情里的失败提示和按钮可用性
+function syncActionState(jobId) {
+  if (currentDetailId !== jobId) return;
+  const container = document.getElementById("detail-content");
+  const actions = container.querySelector(".detail-actions");
+  if (!actions) return;
+  container.querySelector(".action-error")?.remove();
+  for (const el of container.querySelectorAll(
+    ".detail-actions button, .detail-actions select, .delete-confirm button"
+  )) {
+    el.disabled = pendingActions.has(jobId);
+  }
+  if (actionError?.jobId === jobId) {
+    const errEl = document.createElement("div");
+    errEl.className = "detail-error action-error";
+    errEl.setAttribute("role", "alert");
+    const msg = document.createElement("p");
+    msg.textContent = actionError.message;
+    errEl.appendChild(msg);
+    container.insertBefore(errEl, actions);
+  }
 }
 
 // ── 提交 ──────────────────────────────────────────────────────────────
@@ -690,6 +1064,25 @@ document.getElementById("url-input").addEventListener("keydown", (e) => {
 
 document.getElementById("close-detail").addEventListener("click", closeDetail);
 
+document.getElementById("show-more").addEventListener("click", async (e) => {
+  const button = e.target;
+  const hadFocus = document.activeElement === button;
+  const shown = document.querySelectorAll(".job-card").length;
+  button.disabled = true;
+  jobLimit += PAGE_SIZE;
+  await loadJobList();
+  button.disabled = false;
+  const focused = document.activeElement;
+  if (!hadFocus || (focused && focused !== document.body && focused !== button)) return;
+  if (!button.classList.contains("hidden")) {
+    button.focus();
+    return;
+  }
+  // 按钮没了：移到新增的第一张卡片
+  const card = document.querySelectorAll(".job-card")[shown];
+  card?.focus({ preventScroll: true });
+});
+
 // ── 上传区事件绑定 ────────────────────────────────────────────────────
 {
   const dropzone = document.getElementById("upload-dropzone");
@@ -745,4 +1138,7 @@ checkHealth();
 loadJobList();
 
 // 每 10 秒刷新任务列表（后台任务变化）
-setInterval(loadJobList, 10000);
+setInterval(() => {
+  loadJobList();
+  refreshVersions();
+}, 10000);

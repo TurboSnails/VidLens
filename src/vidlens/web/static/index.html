@@ -74,16 +74,17 @@
 
     <!-- 任务列表 -->
     <section class="jobs-section">
-      <h2>最近任务</h2>
+      <h2 id="jobs-heading" tabindex="-1">最近任务</h2>
       <div id="jobs-list" class="jobs-list">
         <p class="empty-hint">暂无任务</p>
       </div>
+      <button id="show-more" type="button" class="btn btn-secondary show-more hidden">显示更多</button>
     </section>
 
     <!-- 任务详情 -->
     <section id="job-detail" class="job-detail hidden">
       <div class="detail-header">
-        <h2>任务详情</h2>
+        <h2 id="detail-heading" tabindex="-1">任务详情</h2>
         <button id="close-detail" class="btn btn-sm">关闭</button>
       </div>
       <div id="detail-content"></div>

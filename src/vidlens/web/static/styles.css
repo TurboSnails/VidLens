@@ -345,6 +345,11 @@ body {
   background: #f9fafb;
 }
 
+.job-card:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 .job-card.status-done {
   border-left: 3px solid var(--color-success);
 }
@@ -471,8 +476,70 @@ body {
 .detail-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 16px;
+}
+
+.detail-actions .btn-primary {
+  margin-top: 0;
+}
+
+/* 删除确认条 */
+.delete-confirm {
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  font-size: 0.875rem;
+}
+
+.delete-confirm p { margin: 0 0 4px; }
+
+.delete-confirm-title { font-weight: 600; }
+
+.delete-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+/* 其他分析版本 */
+.detail-versions {
+  margin-bottom: 16px;
+}
+
+.detail-versions h3 {
+  margin: 0 0 6px;
+  font-size: 0.95rem;
+}
+
+.detail-versions ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.detail-versions .version-item {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.show-more {
+  display: flex;
+  margin: 12px auto 0;
+}
+
+/* 长标题在窄屏换行 */
+.detail-url {
+  overflow-wrap: anywhere;
 }
 
 /* 文档预览 */

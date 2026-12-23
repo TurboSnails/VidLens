@@ -2,7 +2,7 @@
 
 import logging
 import threading
-import traceback
+import time
 from collections.abc import Mapping
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
@@ -63,6 +63,44 @@ def _analysis_label(provider: LlmProvider, settings: Settings) -> str:
         LlmProvider.CLAUDE: settings.model,
     }[provider]
     return f"{name}（{model}）" if model else name
+
+
+def _find_in_job_dir(job_dir: Path, name: str) -> Path | None:
+    """数据目录搬过位置后，按文件名在本任务目录（含 upload/）里重新找媒体文件。
+
+    name 取自 media.json（不可信）：只认末段；必须是任务目录内的普通文件，且不是任务记录。
+    """
+    if Path(name).suffix.lower() in (".json", ".tmp"):
+        return None
+    root = job_dir.resolve()
+    for candidate in (job_dir / "upload" / name, job_dir / name):
+        if candidate.is_symlink() or not candidate.is_file():
+            continue
+        target = candidate.resolve()
+        if target.is_relative_to(root):
+            return target
+    return None
+
+
+def _load_media(job_dir: Path) -> DownloadedMedia | None:
+    """读取 media.json；记录的路径失效时重新定位并更新记录。找不到返回 None。"""
+    media_path = job_dir / "media.json"
+    if not media_path.exists():
+        return None
+    media = DownloadedMedia.model_validate_json(media_path.read_text(encoding="utf-8"))
+    if media.video_path.exists():
+        return media
+    video = _find_in_job_dir(job_dir, media.video_path.name)
+    if video is None:
+        return None
+    subtitles = [
+        found
+        for p in media.subtitle_paths
+        if (found := p if p.exists() else _find_in_job_dir(job_dir, p.name)) is not None
+    ]
+    media = DownloadedMedia(video_path=video, subtitle_paths=subtitles)
+    media_path.write_text(media.model_dump_json(indent=2), encoding="utf-8")
+    return media
 
 
 # 分析在后台线程中运行时，主流程检查取消的间隔（秒）
@@ -134,6 +172,14 @@ class Pipeline:
     def run(self, job: Job, store: JobStore, cancel: CancelToken) -> None:
         """运行整个流水线；结束后（成功/失败/取消）更新 job 状态。"""
         job_dir = store.job_dir(job.id)
+        run_started = time.monotonic()
+        provider = job.llm_provider or self._settings.llm_provider
+        logger.info(
+            "任务开始：id=%s 平台=%s 模型=%s",
+            job.id,
+            job.platform.value,
+            _analysis_label(provider, self._settings),
+        )
 
         # 进度节流：同一整数不重复写（issue 8：加锁防并发竞态）
         last_pct: list[int] = [-1]
@@ -158,9 +204,16 @@ class Pipeline:
         def finish_stage(stage: JobStage) -> None:
             if stage in job.stage_timings:
                 timing = job.stage_timings[stage]
+                finished_at = datetime.now(UTC)
                 job.stage_timings[stage] = StageTiming(
                     started_at=timing.started_at,
-                    finished_at=datetime.now(UTC),
+                    finished_at=finished_at,
+                )
+                logger.info(
+                    "阶段结束：id=%s 阶段=%s 耗时=%.1f秒",
+                    job.id,
+                    stage.value,
+                    (finished_at - timing.started_at).total_seconds(),
                 )
             store.save(job)
 
@@ -209,41 +262,7 @@ class Pipeline:
             set_progress(5, JobStage.DOWNLOADING, "准备下载…")
 
             media_path = job_dir / "media.json"
-
-            if media_path.exists():
-                _m = DownloadedMedia.model_validate_json(media_path.read_text(encoding="utf-8"))
-                if _m.video_path.exists():
-                    media = _m
-
-            if media is None:
-
-                def _dl_progress(fraction: float, message: str) -> None:
-                    pct = 5 + int(fraction * 35)
-                    set_progress(pct, JobStage.DOWNLOADING, message)
-
-                media = self._source.download(meta, job_dir, _dl_progress, cancel)
-                media_path.write_text(media.model_dump_json(indent=2), encoding="utf-8")
-            else:
-                set_progress(40, JobStage.DOWNLOADING, "复用已下载的视频")
-
-            finish_stage(JobStage.DOWNLOADING)
-            set_progress(40, JobStage.DOWNLOADING, "下载完成")
-
-            cancel.raise_if_cancelled()
-
-            # ── 阶段 3：transcribing ∥ extracting_frames (40–70) ───
-            start_stage(JobStage.TRANSCRIBING)
-            # issue 3: 也为 extracting_frames 记录开始时间（并行阶段）
-            job.stage_timings[JobStage.EXTRACTING_FRAMES] = StageTiming(
-                started_at=datetime.now(UTC)
-            )
-            store.save(job)
             audio_only = meta.audio_only
-            set_progress(
-                40,
-                JobStage.TRANSCRIBING,
-                "正在转写音频…" if audio_only else "开始转写与截帧…",
-            )
 
             transcript_path = job_dir / "transcript.json"
             frames_path = job_dir / "frames.json"
@@ -271,6 +290,41 @@ class Pipeline:
                 if all((job_dir / f.path).exists() for f in _frames_cand):
                     existing_frames = _frames_cand
 
+            media = _load_media(job_dir)
+
+            # 视频不在但转写与截图都齐全（重新分析、清理后的重试）：不需要下载
+            cached = transcript is not None and existing_frames is not None
+            if media is None and not cached:
+
+                def _dl_progress(fraction: float, message: str) -> None:
+                    pct = 5 + int(fraction * 35)
+                    set_progress(pct, JobStage.DOWNLOADING, message)
+
+                media = self._source.download(meta, job_dir, _dl_progress, cancel)
+                media_path.write_text(media.model_dump_json(indent=2), encoding="utf-8")
+            elif media is not None:
+                set_progress(40, JobStage.DOWNLOADING, "复用已下载的视频")
+            else:
+                set_progress(40, JobStage.DOWNLOADING, "复用已有的转写与截图")
+
+            finish_stage(JobStage.DOWNLOADING)
+            set_progress(40, JobStage.DOWNLOADING, "下载完成")
+
+            cancel.raise_if_cancelled()
+
+            # ── 阶段 3：transcribing ∥ extracting_frames (40–70) ───
+            start_stage(JobStage.TRANSCRIBING)
+            # issue 3: 也为 extracting_frames 记录开始时间（并行阶段）
+            job.stage_timings[JobStage.EXTRACTING_FRAMES] = StageTiming(
+                started_at=datetime.now(UTC)
+            )
+            store.save(job)
+            set_progress(
+                40,
+                JobStage.TRANSCRIBING,
+                "正在转写音频…" if audio_only else "开始转写与截帧…",
+            )
+
             # issue 4: 共享内部令牌，支持并行任务互相取消
             internal_token = _LinkedToken(cancel)
 
@@ -284,6 +338,8 @@ class Pipeline:
                 set_progress(pct, JobStage.TRANSCRIBING, msg)
 
             def _do_transcribe() -> Transcript:
+                assert media is not None  # 只有缺转写时才调用，此时一定已下载
+
                 def _prog(f: float, msg: str) -> None:
                     transcribe_progress[0] = f
                     _update_parallel_progress()
@@ -291,6 +347,8 @@ class Pipeline:
                 return self._transcriber.transcribe(media, _prog, internal_token)
 
             def _do_extract_frames() -> list[Frame]:
+                assert media is not None
+
                 def _prog(f: float, msg: str) -> None:
                     frames_progress[0] = f
                     _update_parallel_progress()
@@ -382,7 +440,6 @@ class Pipeline:
 
             # ── 阶段 4：analyzing (70–95) ───────────────────────────
             start_stage(JobStage.ANALYZING)
-            provider = job.llm_provider or self._settings.llm_provider
             analyzer = self._analyzers.get(provider, self._analyzer)
             set_progress(70, JobStage.ANALYZING, f"正在用 {LLM_PROVIDER_NAMES[provider]} 分析…")
 
@@ -438,7 +495,7 @@ class Pipeline:
         except Exception as exc:
             from vidlens.models import JobError
 
-            logger.error("Pipeline 意外异常：%s", traceback.format_exc())
+            logger.error("任务意外异常：id=%s", job.id, exc_info=True)
             finish_open_stages()
             job.status = JobStatus.FAILED
             job.error = JobError(
@@ -447,13 +504,30 @@ class Pipeline:
             )
             store.save(job)
 
+        total_s = time.monotonic() - run_started
+        if job.status == JobStatus.FAILED and job.error is not None:
+            # 并行阶段共用 job.stage=transcribing，截帧失败按错误码区分
+            failed_stage = job.stage
+            if job.error.code == ErrorCode.FRAMES_FAILED:
+                failed_stage = JobStage.EXTRACTING_FRAMES
+            # 说明放最后：可能是多行，日志只写首行
+            logger.warning(
+                "任务结束：id=%s 状态=failed 阶段=%s 错误码=%s 总耗时=%.1f秒 说明=%s",
+                job.id,
+                failed_stage.value if failed_stage else "-",
+                job.error.code,
+                total_s,
+                job.error.message,
+            )
+        else:
+            logger.info("任务结束：id=%s 状态=%s 总耗时=%.1f秒", job.id, job.status.value, total_s)
+
         # issue 11a: 清理原视频（单独 try/except，不影响任务最终状态）
-        if job.status == JobStatus.DONE and not self._settings.keep_video and media is not None:
+        # 没有可用媒体时（跳过了下载），残留的 media.json 已失效，一并删掉
+        if job.status == JobStatus.DONE and (media is None or not self._settings.keep_video):
             try:
-                if media.video_path.exists():
+                if media is not None and media.video_path.exists():
                     media.video_path.unlink()
-                media_path_to_del = job_dir / "media.json"
-                if media_path_to_del.exists():
-                    media_path_to_del.unlink()
+                (job_dir / "media.json").unlink(missing_ok=True)
             except Exception:
                 logger.warning("清理视频文件失败", exc_info=True)

@@ -10,20 +10,33 @@ spec 场景对照：
 from __future__ import annotations
 
 import contextlib
+import random
+import re
 import shutil
 import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, ClassVar
 
+import imagehash
 import pytest
+from PIL import Image
 
 from vidlens.config import Settings
+from vidlens.errors import ErrorCode, JobCancelled, VidLensError
+from vidlens.media import ffmpeg, keyframes
+from vidlens.media.ffmpeg import SceneTimeoutError, detect_scenes
 from vidlens.media.keyframes import (
     HASH_DISTANCE_THRESHOLD,
     FfmpegFrameExtractor,
     compute_candidate_times,
     filter_candidates,
+    hamming_distance,
 )
-from vidlens.models import CancelToken
+from vidlens.models import CancelToken, Frame
 
 
 def _noop_progress(frac: float, msg: str) -> None:
@@ -821,3 +834,640 @@ def test_non_timeout_detect_failure_message_says_failed(tmp_path: Path) -> None:
         )
     assert any("场景检测失败" in m for m in messages), messages
     assert not any("超时" in m for m in messages), messages
+
+
+# ---------------------------------------------------------------------------
+# 截图耗时不随切换次数增长（faster-keyframes）
+# ---------------------------------------------------------------------------
+
+_THUMB_BYTES = 64 * 64
+
+
+def _noise_image(seed: int, size: int = 64) -> Image.Image:
+    """生成确定性的色块噪声图，不同 seed 的感知哈希差异很大。"""
+    rng = random.Random(seed)
+    img = Image.frombytes("L", (8, 8), bytes(rng.randrange(256) for _ in range(64)))
+    return img.resize((size, size), Image.Resampling.NEAREST)
+
+
+def _install_fakes(
+    monkeypatch: pytest.MonkeyPatch,
+    scene_times: list[float],
+    thumbs: bytes | None,
+    fail_at: Callable[[float], bool] = lambda t: False,
+    seed_at: Callable[[float], int] = lambda t: round(t * 1000),
+) -> list[float]:
+    """替换场景检测与截图，返回记录正式截图时间点的列表。"""
+    grabbed: list[float] = []
+
+    def fake_detect(
+        path: Path,
+        threshold: float,
+        cancel: CancelToken | None = None,
+        timeout: float | None = None,
+        thumbs_path: Path | None = None,
+    ) -> list[float]:
+        if thumbs is not None and thumbs_path is not None:
+            thumbs_path.write_bytes(thumbs)
+        return list(scene_times)
+
+    def fake_grab(
+        path: Path,
+        t: float,
+        out_path: Path,
+        max_edge: int = 1280,
+        cancel: CancelToken | None = None,
+    ) -> None:
+        grabbed.append(t)
+        if fail_at(t):
+            raise VidLensError(ErrorCode.FRAMES_FAILED, "模拟截图失败")
+        _noise_image(seed_at(t)).save(out_path, "JPEG")
+
+    monkeypatch.setattr(keyframes, "detect_scenes", fake_detect)
+    monkeypatch.setattr(keyframes, "grab_frame", fake_grab)
+    return grabbed
+
+
+def _thumbs_for(scene_times: list[float]) -> bytes:
+    return b"".join(_noise_image(round(t * 1000)).tobytes() for t in scene_times)
+
+
+def _extract(tmp_path: Path, duration: float, max_frames: int = 20) -> list[Frame]:
+    extractor = FfmpegFrameExtractor(Settings(max_frames=max_frames))
+    return extractor.extract(
+        tmp_path / "fake.mp4", tmp_path / "frames", duration, _noop_progress, CancelToken()
+    )
+
+
+class TestGrabOnlySelected:
+    """截图耗时不随切换次数增长。"""
+
+    def test_600_distinct_cuts_grab_at_most_25(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """切换很多的长视频：600 个互不相同的切换，产出 20 张，正式截图 ≤25 次。"""
+        cuts = [float(i) for i in range(1, 601)]
+        grabbed = _install_fakes(monkeypatch, cuts, _thumbs_for(cuts))
+
+        frames = _extract(tmp_path, 601.0)
+
+        assert len(frames) == 20
+        assert frames[0].t == 1.0
+        assert frames[-1].t == 600.0
+        assert len(grabbed) <= 25, f"正式截图 {len(grabbed)} 次"
+        names = sorted(p.name for p in (tmp_path / "frames").iterdir())
+        assert names == [f"F{i:02d}.jpg" for i in range(1, 21)]
+
+    def test_clamped_cut_is_hashed_from_real_grab(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """夹紧的切换点缩略图不代表截图时刻：先截图再算哈希。"""
+        cuts = [2.0, 4.0, 9.98]
+        # 9.98 的缩略图与 4.0 相同，但夹紧后 9.9 实际截到的是另一幅画面
+        thumbs = _thumbs_for([2.0, 4.0, 4.0])
+        grabbed = _install_fakes(monkeypatch, cuts, thumbs)
+
+        frames = _extract(tmp_path, 10.0)
+
+        assert [f.t for f in frames] == [0.5, 2.0, 4.0, 9.9]
+        assert sorted(grabbed) == [0.5, 2.0, 4.0, 9.9]
+
+    def test_cuts_clamped_to_same_time_grabbed_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """多个切换点夹到同一时刻：只截一次、只出一帧。"""
+        cuts = [2.0, 9.95, 9.98]
+        grabbed = _install_fakes(monkeypatch, cuts, _thumbs_for(cuts))
+
+        frames = _extract(tmp_path, 10.0)
+
+        assert [f.t for f in frames] == [0.5, 2.0, 9.9]
+        assert sorted(grabbed) == [0.5, 2.0, 9.9]
+
+    @pytest.mark.parametrize(
+        "thumbs",
+        [None, b"", _thumbs_for([1.0, 2.0]), _thumbs_for([1.0, 2.0, 3.0, 4.0]) + b"x"],
+        ids=["缺失", "空文件", "数量不足", "大小不对"],
+    )
+    def test_unusable_thumbnails_fall_back(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        thumbs: bytes | None,
+    ) -> None:
+        """缩略图不可用：退回逐个候选截图，结果正确。"""
+        cuts = [1.0, 2.0, 3.0, 4.0]
+        grabbed = _install_fakes(monkeypatch, cuts, thumbs)
+
+        frames = _extract(tmp_path, 10.0)
+
+        assert [f.t for f in frames] == [0.5, 1.0, 2.0, 3.0, 4.0]
+        assert sorted(grabbed) == [0.5, 1.0, 2.0, 3.0, 4.0]
+        assert "缩略图" in caplog.text
+
+    def test_failed_selected_grab_is_dropped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """入选时间点截图失败：剔除该帧，其余照常。"""
+        cuts = [1.0, 2.0, 3.0, 4.0]
+        _install_fakes(monkeypatch, cuts, _thumbs_for(cuts), fail_at=lambda t: t == 2.0)
+
+        frames = _extract(tmp_path, 10.0)
+
+        assert [f.t for f in frames] == [0.5, 1.0, 3.0, 4.0]
+        assert [f.id for f in frames] == ["F01", "F02", "F03", "F04"]
+
+    def test_failed_selected_grabs_are_supplemented(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """入选帧失败后不足 3 张时均匀补足。"""
+        cuts = [1.0, 2.0, 3.0, 4.0]
+        _install_fakes(monkeypatch, cuts, _thumbs_for(cuts), fail_at=lambda t: t in cuts)
+
+        frames = _extract(tmp_path, 10.0)
+
+        assert len(frames) == 3
+
+    def test_all_grabs_failed_raises(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """全部截图失败仍抛 FRAMES_FAILED。"""
+        cuts = [1.0, 2.0]
+        _install_fakes(monkeypatch, cuts, _thumbs_for(cuts), fail_at=lambda t: True)
+
+        with pytest.raises(VidLensError) as info:
+            _extract(tmp_path, 10.0)
+
+        assert info.value.code == ErrorCode.FRAMES_FAILED
+
+    def test_filter_candidates_responds_to_cancel(self) -> None:
+        """大量候选去重时响应取消。"""
+        cancel = CancelToken()
+        cancel.cancel()
+
+        with pytest.raises(JobCancelled):
+            filter_candidates([1.0, 2.0], 20, candidate_hashes=[0, 255], cancel=cancel)
+
+    def test_hamming_distance_dedup(self) -> None:
+        """整数哈希按汉明距离去重。"""
+        hashes = [0, 0b111111, 0b1111111, 1 << 63]
+
+        result = filter_candidates(
+            [1.0, 2.0, 3.0, 4.0], 20, candidate_hashes=hashes, distance_fn=hamming_distance
+        )
+
+        assert result == [1.0, 3.0]
+
+
+def _generate_still_sequence(tmp_path: Path, output: Path, shots: list[tuple[int, float]]) -> None:
+    """按 (图片编号, 时长) 序列拼出硬切视频（10fps）。"""
+    lines: list[str] = []
+    for seed, seconds in shots:
+        png = tmp_path / f"still_{seed}.png"
+        _noise_image(seed, 320).save(png)
+        lines += [f"file '{png.name}'"] * round(seconds * 10)
+    listing = tmp_path / "list.txt"
+    listing.write_text("\n".join(lines), encoding="utf-8")
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-r", "10", "-f", "concat", "-safe", "0", "-i", str(listing),
+            "-vf", "setpts=N/10/TB", "-r", "10", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            str(output),
+        ],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+
+
+@pytest.mark.skipif(not _has_ffmpeg(), reason="需要 ffmpeg/ffprobe")
+class TestThumbnailsWithFfmpeg:
+    """用真实 ffmpeg 验证缩略图。"""
+
+    def test_four_alternating_shots(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """4 个画面反复切换：只保留各画面最早的一张。"""
+        video = tmp_path / "loop.mp4"
+        _generate_still_sequence(tmp_path, video, [(i % 4, 1.0) for i in range(100)])
+        grabbed: list[float] = []
+        real_grab = keyframes.grab_frame
+
+        def counting_grab(
+            path: Path,
+            t: float,
+            out_path: Path,
+            max_edge: int = 1280,
+            cancel: CancelToken | None = None,
+        ) -> None:
+            grabbed.append(t)
+            real_grab(path, t, out_path, max_edge, cancel=cancel)
+
+        monkeypatch.setattr(keyframes, "grab_frame", counting_grab)
+
+        frames = FfmpegFrameExtractor(Settings()).extract(
+            video, tmp_path / "frames", None, _noop_progress, CancelToken()
+        )
+
+        assert [f.t for f in frames] == [1.0, 2.0, 3.0, 4.0]
+        assert len(grabbed) == 4, grabbed
+
+    @pytest.mark.parametrize(
+        ("name", "shots"),
+        [
+            ("uneven.mp4", [(1, 1.0), (2, 0.2), (3, 0.2), (4, 3.0), (5, 0.5), (6, 2.0)]),
+            ("one_cut.avi", [(1, 1.0), (2, 1.0)]),
+        ],
+    )
+    def test_one_thumbnail_per_cut(
+        self, tmp_path: Path, name: str, shots: list[tuple[int, float]]
+    ) -> None:
+        """缩略图与切换点一一对应（含间隔不均匀、帧时长大于 1/25 秒的视频）。"""
+        video = tmp_path / name
+        _generate_still_sequence(tmp_path, video, shots)
+        thumbs = tmp_path / "thumbs.raw"
+
+        times = detect_scenes(video, 0.3, thumbs_path=thumbs)
+
+        assert len(times) == len(shots) - 1
+        data = thumbs.read_bytes()
+        assert len(data) == len(times) * _THUMB_BYTES
+        for i, (seed, _) in enumerate(shots[1:]):
+            chunk = data[i * _THUMB_BYTES : (i + 1) * _THUMB_BYTES]
+            thumb = Image.frombytes("L", (64, 64), chunk)
+            assert imagehash.phash(thumb) - imagehash.phash(_noise_image(seed, 320)) <= 6
+
+    def test_low_frame_rate_source(self, tmp_path: Path) -> None:
+        """帧时长很长（30 秒一帧）时仍是每个切换点一张缩略图。"""
+        video = tmp_path / "slow.mkv"
+        subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-f", "lavfi", "-i", "color=c=red:s=64x64:r=1/30:d=90",
+                "-f", "lavfi", "-i", "color=c=white:s=64x64:r=1/30:d=30",
+                "-filter_complex", "[0][1]concat", str(video),
+            ],
+            check=True,
+            capture_output=True,
+        )  # fmt: skip
+        thumbs = tmp_path / "thumbs.raw"
+
+        times = detect_scenes(video, 0.3, thumbs_path=thumbs)
+
+        assert len(times) == 1
+        assert thumbs.stat().st_size == _THUMB_BYTES
+
+    def test_cancel_leaves_no_temp_files(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """取消检测后很快以 JobCancelled 结束，且没有残留临时文件。"""
+        video = tmp_path / "long.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=25:duration=60",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(video),
+            ],
+            check=True,
+            capture_output=True,
+        )  # fmt: skip
+        temp_root = tmp_path / "tmp"
+        temp_root.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
+        cancel = CancelToken()
+        errors: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                FfmpegFrameExtractor(Settings()).extract(
+                    video, tmp_path / "frames", 60.0, _noop_progress, cancel
+                )
+            except BaseException as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        deadline = time.monotonic() + 5.0
+        while not list(temp_root.iterdir()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert list(temp_root.iterdir()), "检测期间应使用临时目录"
+        cancel.cancel()
+        worker.join(timeout=10.0)
+
+        assert not worker.is_alive()
+        assert len(errors) == 1 and isinstance(errors[0], JobCancelled), errors
+        assert list(temp_root.iterdir()) == []
+
+
+# ---------------------------------------------------------------------------
+# 缩略图只用于提速：不可用、不可信或对不上时结果与逐个截图一致
+# ---------------------------------------------------------------------------
+
+
+def _shot_fakes(
+    monkeypatch: pytest.MonkeyPatch,
+    shots: list[int],
+    *,
+    thumb_shots: list[int] | None = None,
+    fail_at: Callable[[float], bool] = lambda t: False,
+) -> list[float]:
+    """第 i 个切换点位于 i+1 秒、画面编号 shots[i]；开头帧画面编号 0。"""
+    cuts = [float(i + 1) for i in range(len(shots))]
+    thumbs = b"".join(_noise_image(s).tobytes() for s in (thumb_shots or shots))
+    return _install_fakes(
+        monkeypatch,
+        cuts,
+        thumbs,
+        fail_at=fail_at,
+        seed_at=lambda t: shots[int(t) - 1] if t >= 1 else 0,
+    )
+
+
+def _extract_with_progress(
+    tmp_path: Path, duration: float, max_frames: int = 20
+) -> tuple[list[Frame], list[float]]:
+    fractions: list[float] = []
+    frames = FfmpegFrameExtractor(Settings(max_frames=max_frames)).extract(
+        tmp_path / "fake.mp4",
+        tmp_path / "frames",
+        duration,
+        lambda f, m: fractions.append(f),
+        CancelToken(),
+    )
+    return frames, fractions
+
+
+def _assert_monotonic(fractions: list[float]) -> None:
+    assert fractions == sorted(fractions), fractions
+    assert all(0.0 <= f <= 1.0 for f in fractions), fractions
+
+
+class TestThumbnailTrust:
+    def test_asymmetric_repeats_dedup_by_their_own_thumbnail(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """非对称重复序列：按各自缩略图去重，且不需要额外截图。"""
+        grabbed = _shot_fakes(monkeypatch, [1, 2, 1, 3, 2, 4, 5])
+
+        frames = _extract(tmp_path, 10.0)
+
+        assert [f.t for f in frames] == [0.5, 1.0, 2.0, 4.0, 6.0, 7.0]
+        assert sorted(grabbed) == [0.5, 1.0, 2.0, 4.0, 6.0, 7.0]
+
+    def test_mismatched_grab_falls_back_to_real_hashes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """截图与缩略图画面不符：放弃缩略图，逐个截图后按真实画面挑选，已截的不重截。"""
+        # 缩略图全不相同，实际画面只有 3 种
+        real = [1, 2, 1, 2, 1, 2]
+        grabbed = _shot_fakes(monkeypatch, real, thumb_shots=[11, 12, 13, 14, 15, 16])
+
+        frames, fractions = _extract_with_progress(tmp_path, 10.0)
+
+        assert [f.t for f in frames] == [0.5, 1.0, 2.0]
+        assert sorted(grabbed) == [0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+        assert "缩略图" in caplog.text
+        _assert_monotonic(fractions)
+        names = sorted(p.name for p in (tmp_path / "frames").iterdir())
+        assert names == ["F01.jpg", "F02.jpg", "F03.jpg"]
+
+    def test_failed_earliest_duplicate_replaced_by_next(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """重复画面中最早的一张截图失败时，后面的相同画面顶上。"""
+        _shot_fakes(monkeypatch, [1, 2, 1, 3], fail_at=lambda t: t == 1.0)
+
+        frames, fractions = _extract_with_progress(tmp_path, 10.0)
+
+        assert [f.t for f in frames] == [0.5, 2.0, 3.0, 4.0]
+        _assert_monotonic(fractions)
+
+    def test_failed_selected_frames_are_replaced_up_to_limit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """入选帧失败后重新挑选递补到上限。"""
+        grabbed = _shot_fakes(monkeypatch, list(range(1, 61)), fail_at=lambda t: 20 <= t <= 30)
+
+        frames, fractions = _extract_with_progress(tmp_path, 62.0)
+
+        assert len(frames) == 20
+        assert not any(20 <= f.t <= 30 for f in frames)
+        assert len(grabbed) == len(set(grabbed)), "同一时刻不重复截图"
+        _assert_monotonic(fractions)
+
+    def test_many_failures_stop_reselecting(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """大量截图失败时不会无限重选，改为逐个截图并能结束。"""
+        calls = 0
+        real_filter = keyframes.filter_candidates
+
+        def counting_filter(*args: Any, **kwargs: Any) -> list[float]:
+            nonlocal calls
+            calls += 1
+            return real_filter(*args, **kwargs)
+
+        monkeypatch.setattr(keyframes, "filter_candidates", counting_filter)
+        _shot_fakes(monkeypatch, list(range(1, 401)), fail_at=lambda t: t > 5)
+
+        frames, fractions = _extract_with_progress(tmp_path, 402.0)
+
+        assert [f.t for f in frames] == [1.0, 2.0, 3.0, 4.0, 5.0]
+        assert calls <= 8, calls
+        _assert_monotonic(fractions)
+
+    def test_stale_candidate_files_removed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """开始时清掉残留的 _cand_*，不动其他文件。"""
+        frames_dir = tmp_path / "frames"
+        frames_dir.mkdir()
+        for name in ("_cand_999.jpg", "_cand_ext_003.jpg", "keep.txt"):
+            (frames_dir / name).write_bytes(b"x")
+        _shot_fakes(monkeypatch, [1, 2])
+
+        _extract(tmp_path, 10.0)
+
+        assert sorted(p.name for p in frames_dir.iterdir()) == [
+            "F01.jpg",
+            "F02.jpg",
+            "F03.jpg",
+            "keep.txt",
+        ]
+
+
+class TestDetectionDegradation:
+    def test_tempdir_unavailable(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """临时目录创建失败：不带缩略图继续。"""
+        _shot_fakes(monkeypatch, [1, 2, 3])
+
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise PermissionError("模拟不可写")
+
+        monkeypatch.setattr(tempfile, "TemporaryDirectory", refuse)
+
+        assert [f.t for f in _extract(tmp_path, 10.0)] == [0.5, 1.0, 2.0, 3.0]
+
+    def test_tempdir_cleanup_failure_keeps_result(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """临时目录清理失败：保留检测结果。"""
+        grabbed = _shot_fakes(monkeypatch, [1, 2, 1])
+
+        class BadCleanup(tempfile.TemporaryDirectory):  # type: ignore[type-arg]
+            def cleanup(self) -> None:
+                super().cleanup()
+                raise OSError("模拟清理失败")
+
+        monkeypatch.setattr(tempfile, "TemporaryDirectory", BadCleanup)
+
+        assert [f.t for f in _extract(tmp_path, 10.0)] == [0.5, 1.0, 2.0]
+        assert len(grabbed) == 3, "缩略图结果仍在用"
+
+    @pytest.mark.parametrize("error", [VidLensError, SceneTimeoutError], ids=["失败", "超时"])
+    def test_retry_without_thumbnails_unless_timeout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[VidLensError]
+    ) -> None:
+        """带缩略图检测失败时重试一次，共用总时限；超时不重试。"""
+        _install_fakes(monkeypatch, [], None)
+        calls: list[tuple[bool, float]] = []
+
+        def detect(
+            path: Path,
+            threshold: float,
+            cancel: CancelToken | None = None,
+            timeout: float | None = None,
+            thumbs_path: Path | None = None,
+        ) -> list[float]:
+            assert timeout is not None
+            calls.append((thumbs_path is not None, timeout))
+            if thumbs_path is not None:
+                time.sleep(0.05)
+                raise error(ErrorCode.FRAMES_FAILED, "模拟")
+            return [1.0, 2.0, 3.0]
+
+        monkeypatch.setattr(keyframes, "detect_scenes", detect)
+
+        frames = _extract(tmp_path, 10.0, max_frames=5)
+
+        if error is SceneTimeoutError:
+            assert [c[0] for c in calls] == [True]
+            assert len(frames) == 5
+        else:
+            assert [c[0] for c in calls] == [True, False]
+            assert calls[1][1] <= calls[0][1] - 0.05
+            assert [f.t for f in frames] == [0.5, 1.0, 2.0, 3.0]
+
+    def test_out_of_order_timestamps_drop_thumbnails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """时间戳乱序：返回排序后的时间并丢弃缩略图。"""
+        thumbs = tmp_path / "thumbs.raw"
+
+        class FakeProc:
+            stderr: ClassVar = [
+                f"[Parsed_showinfo_1 @ 0x1] [info] n:{i} pts:{t} pts_time:{t} duration:1\n"
+                for i, t in enumerate((2, 1))
+            ]
+
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                thumbs.write_bytes(b"x" * 2 * _THUMB_BYTES)
+
+            def poll(self) -> int:
+                return 0
+
+        monkeypatch.setattr(ffmpeg, "_single_av_stream", lambda p: True)
+        monkeypatch.setattr(subprocess, "Popen", FakeProc)
+
+        assert detect_scenes(tmp_path / "v.mp4", 0.3, thumbs_path=thumbs) == [1.0, 2.0]
+        assert not thumbs.exists()
+
+
+def _old_detect(video: Path) -> list[float]:
+    """origin/main 的检测命令。"""
+    result = subprocess.run(
+        ["ffmpeg", "-i", str(video), "-vf", "select='gt(scene,0.3)',showinfo", "-f", "null", "-"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return [float(x) for x in re.findall(r"pts_time:([\d.]+)", result.stderr)]
+
+
+def _generate_offset_ts(tmp_path: Path, audio_tracks: int = 1) -> Path:
+    """视频起始时间比音频晚 2 秒、关键帧稀疏的 TS（-ss 常截到别的画面）。"""
+    video = tmp_path / "v.mp4"
+    _generate_still_sequence(tmp_path, video, [(i % 3, 1.0) for i in range(8)])
+    output = tmp_path / f"offset{audio_tracks}.ts"
+    cmd = ["ffmpeg", "-y", "-itsoffset", "2", "-i", str(video)]
+    cmd += ["-f", "lavfi", "-i", "sine=duration=10", "-map", "0:v"]
+    cmd += ["-map", "1:a"] * audio_tracks
+    cmd += ["-c:v", "libx264", "-g", "25", "-keyint_min", "25", "-sc_threshold", "0"]
+    cmd += ["-c:a", "aac", str(output)]
+    subprocess.run(cmd, check=True, capture_output=True)
+    return output
+
+
+@pytest.mark.skipif(not _has_ffmpeg(), reason="需要 ffmpeg/ffprobe")
+class TestMatchesOldBehaviour:
+    @pytest.mark.parametrize("audio_tracks", [1, 2])
+    def test_times_equal_old_command(self, tmp_path: Path, audio_tracks: int) -> None:
+        """音视频起始时间不同：切换时间与旧命令一致。"""
+        video = _generate_offset_ts(tmp_path, audio_tracks)
+        thumbs = tmp_path / "thumbs.raw"
+
+        times = detect_scenes(video, 0.3, thumbs_path=thumbs)
+
+        assert times == _old_detect(video)
+        if audio_tracks == 1:
+            assert thumbs.stat().st_size == len(times) * _THUMB_BYTES
+        else:
+            assert not thumbs.exists(), "多音轨无法保证选流一致，不输出缩略图"
+
+    def test_offset_ts_frames_equal_grab_all(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """截图画面与缩略图对不上的 TS：产出与不用缩略图时一致。"""
+        video = _generate_offset_ts(tmp_path)
+
+        def run(name: str) -> list[tuple[float, bytes]]:
+            frames = FfmpegFrameExtractor(Settings()).extract(
+                video, tmp_path / name, None, _noop_progress, CancelToken()
+            )
+            return [(f.t, (tmp_path / f.path).read_bytes()) for f in frames]
+
+        new = run("new")
+        assert "画面不符" in caplog.text
+        monkeypatch.setattr(keyframes, "_thumbnail_hashes", lambda *a: None)
+
+        assert new == run("old")
+
+    def test_cancel_kills_child_process(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """取消后 ffmpeg 子进程已退出。"""
+        video = tmp_path / "long.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=25:duration=30",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(video),
+            ],
+            check=True,
+            capture_output=True,
+        )  # fmt: skip
+        procs: list[subprocess.Popen[str]] = []
+        real_popen = subprocess.Popen
+
+        def recording_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[str]:
+            proc = real_popen(*args, **kwargs)
+            if args[0][0] == "ffmpeg":
+                procs.append(proc)
+            return proc
+
+        monkeypatch.setattr(subprocess, "Popen", recording_popen)
+        cancel = CancelToken()
+        cancel.cancel()
+
+        with pytest.raises(JobCancelled):
+            detect_scenes(video, 0.3, cancel=cancel, thumbs_path=tmp_path / "t.raw")
+
+        exited = [p.poll() is not None for p in procs]
+        for p in procs:
+            p.kill()
+            p.wait()
+        assert exited == [True]

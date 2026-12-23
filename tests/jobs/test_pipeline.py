@@ -1,16 +1,23 @@
 """测试 Pipeline：各阶段、取消、错误处理、原视频清理、跳过已有中间产物。"""
 
+import logging
+import re
 import threading
 import time
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from vidlens.config import Settings
 from vidlens.errors import ErrorCode, VidLensError
 from vidlens.jobs.pipeline import Pipeline
 from vidlens.jobs.store import JobStore
+from vidlens.logs import RedactingFormatter
 from vidlens.models import (
     CancelToken,
     DownloadedMedia,
+    Frame,
     Job,
     JobStatus,
     Platform,
@@ -348,3 +355,136 @@ def test_frames_failure_cancels_transcribe_without_waiting(
     assert final.error.code == ErrorCode.FRAMES_FAILED
     assert transcribe_cancelled.is_set()
     assert elapsed < 3
+
+
+# ── 运行日志（spec local-service：运行日志）──────────────────────────────
+_LOGGER = "vidlens.jobs.pipeline"
+
+
+def _written(caplog: pytest.LogCaptureFixture) -> str:
+    """服务实际写出的内容（经过脱敏格式化器）。"""
+    formatter = RedactingFormatter()
+    return "\n".join(formatter.format(r) for r in caplog.records)
+
+
+def test_log_success_start_stages_and_total(
+    settings: Settings, store: JobStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Scenario: 任务成功 — 按任务 ID 找到开始、各阶段耗时与完成记录，不含链接与标题"""
+    job = submit_job(store)
+
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        make_pipeline(settings).run(job, store, CancelToken())
+
+    lines = [r.getMessage() for r in caplog.records if job.id in r.getMessage()]
+    assert lines[0] == f"任务开始：id={job.id} 平台=youtube 模型=Codex"
+    stages = ["resolving", "downloading", "transcribing", "extracting_frames"]
+    for stage in [*stages, "analyzing", "rendering"]:
+        pattern = rf"阶段结束：id={job.id} 阶段={stage} 耗时=\d+\.\d秒"
+        assert sum(bool(re.fullmatch(pattern, line)) for line in lines) == 1, stage
+    assert re.fullmatch(rf"任务结束：id={job.id} 状态=done 总耗时=\d+\.\d秒", lines[-1])
+    assert "youtube.com" not in caplog.text
+    assert "测试视频" not in caplog.text
+
+
+def test_log_failure_stage_code_and_message(
+    settings: Settings, store: JobStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Scenario: 任务在分析阶段失败 — 有 ID、失败阶段、错误码与说明（说明只取首行）"""
+    error = VidLensError(ErrorCode.LLM_ERROR, "模型调用失败\ntitle : 秘密标题")
+    pipeline = make_pipeline(settings, analyzer=FakeAnalyzer(raise_error=error))
+    job = submit_job(store)
+
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        pipeline.run(job, store, CancelToken())
+
+    last = caplog.records[-1]
+    assert last.levelno == logging.WARNING
+    assert re.fullmatch(
+        rf"任务结束：id={job.id} 状态=failed 阶段=analyzing 错误码=LLM_ERROR "
+        r"总耗时=\d+\.\d秒 说明=模型调用失败",
+        _written(caplog).splitlines()[-1].partition(f"{_LOGGER} ")[2],
+    )
+    assert "秘密标题" not in _written(caplog)
+
+
+def test_log_frames_failure_names_frames_stage(
+    settings: Settings, store: JobStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    class BadFrames(FakeFrameExtractor):
+        def extract(self, *args: Any, **kwargs: Any) -> list[Frame]:
+            raise VidLensError(ErrorCode.FRAMES_FAILED, "截图失败")
+
+    pipeline = Pipeline(
+        settings=settings,
+        source=FakeVideoSource(),
+        transcriber=FakeTranscriber(),
+        frames=BadFrames(),
+        analyzer=FakeAnalyzer(),
+        renderer=FakeReportRenderer(),
+    )
+    job = submit_job(store)
+
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        pipeline.run(job, store, CancelToken())
+
+    assert "阶段=extracting_frames 错误码=FRAMES_FAILED" in caplog.records[-1].getMessage()
+
+
+def test_log_cancelled(
+    settings: Settings, store: JobStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    pipeline = make_pipeline(settings, source=FakeVideoSource(cancel_on_download=True))
+    job = submit_job(store)
+
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        pipeline.run(job, store, CancelToken())
+
+    assert f"任务结束：id={job.id} 状态=cancelled 总耗时=" in caplog.records[-1].getMessage()
+
+
+def test_log_unexpected_error_traceback_has_no_exception_text(
+    settings: Settings, store: JobStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """意外异常的文本可能带标题、链接或转写：只记调用栈与异常类型"""
+    # 运行时拼接：调用栈里的源码行不含完整的敏感串
+    title, link = "秘密" + "标题", "youtu" + ".be"
+    try:
+        raise KeyError(f"原因里的{title}")
+    except KeyError as cause:
+        error = RuntimeError(f"https://{link}/x {title}")
+        error.__cause__ = cause
+    pipeline = make_pipeline(settings, analyzer=FakeAnalyzer(raise_error=error))
+    job = submit_job(store)
+
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        pipeline.run(job, store, CancelToken())
+
+    written = _written(caplog)
+    assert title not in written
+    assert link not in written
+    assert "in analyze" in written
+    assert "RuntimeError" in written
+    assert "KeyError" in written
+    last = caplog.records[-1].getMessage()
+    assert "错误码=INTERNAL" in last
+    assert last.endswith("说明=内部错误（RuntimeError）")
+
+
+def test_log_durations_reflect_time_spent(
+    settings: Settings, store: JobStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    class SlowAnalyzer(FakeAnalyzer):
+        def analyze(self, *args: Any, **kwargs: Any) -> Any:
+            time.sleep(0.3)
+            return super().analyze(*args, **kwargs)
+
+    job = submit_job(store)
+
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        make_pipeline(settings, analyzer=SlowAnalyzer()).run(job, store, CancelToken())
+
+    stage = re.search(r"阶段=analyzing 耗时=(\d+\.\d)秒", caplog.text)
+    total = re.search(r"总耗时=(\d+\.\d)秒", caplog.text)
+    assert stage is not None and float(stage.group(1)) >= 0.3
+    assert total is not None and float(total.group(1)) >= 0.3
