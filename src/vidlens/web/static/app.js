@@ -171,6 +171,8 @@ async function checkHealth() {
       );
     }
 
+    showRemoteStatus(data.remote);
+
     if (warnings.length > 0) {
       banner.classList.remove("hidden");
       banner.textContent = "⚠️ 环境问题：" + warnings.join("；");
@@ -180,6 +182,25 @@ async function checkHealth() {
   } catch {
     // 忽略健康检查失败
   }
+}
+
+// 远程访问状态：只在本机页面显示（手机上打开的就是远程地址，无需提示）
+function showRemoteStatus(remote) {
+  const el = document.getElementById("remote-banner");
+  if (!el) return;
+  const isLocalPage = ["127.0.0.1", "localhost"].includes(location.hostname);
+  el.classList.remove("remote-error");
+  if (!isLocalPage || !remote || (!remote.enabled && !remote.error)) {
+    el.classList.add("hidden");
+    return;
+  }
+  if (remote.enabled) {
+    el.textContent = "📱 远程访问已开启：在手机或其他电脑上打开 " + remote.url;
+  } else {
+    el.textContent = "远程访问未开启：" + remote.error;
+    el.classList.add("remote-error");
+  }
+  el.classList.remove("hidden");
 }
 
 function updateUploadHint() {

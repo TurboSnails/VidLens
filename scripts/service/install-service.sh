@@ -72,6 +72,11 @@ write_env_template() {
 # VIDLENS_MAX_UPLOAD_MB=2048
 # VIDLENS_KEEP_VIDEO=0
 # VIDLENS_DATA_DIR=   # 默认 ~/Library/Application Support/vidlens/data
+#
+# 远程访问设置（由 remote-access.sh on 自动写入，勿手动修改）：
+# VIDLENS_REMOTE_PORT=8775
+# VIDLENS_REMOTE_HOST=
+# VIDLENS_REMOTE_USERS=
 EOF
   )
   chmod 600 "$ENV_FILE"
@@ -118,7 +123,11 @@ if [ -f "$ENV_FILE" ]; then
   set +a
 fi
 export VIDLENS_DATA_DIR="\${VIDLENS_DATA_DIR:-$DATA_DIR}"
-log "启动服务，数据目录 \$VIDLENS_DATA_DIR"
+if [ -n "\${VIDLENS_REMOTE_USERS:-}" ]; then
+  log "开启防睡眠（caffeinate -s -w \$\$）"
+  caffeinate -s -w \$\$ &
+fi
+log "启动服务，数据目录 \${VIDLENS_DATA_DIR}"
 exec uv run --frozen vidlens
 EOF
   chmod 700 "$BOOTSTRAP"
@@ -163,6 +172,9 @@ EOF
 }
 
 uninstall() {
+  if [ -f "$ENV_FILE" ] && grep -qE '^VIDLENS_REMOTE_USERS=' "$ENV_FILE" 2>/dev/null; then
+    echo "提示：检测到已开启远程访问，建议先执行 remote-access.sh off 关闭后再卸载。" >&2
+  fi
   unload
   rm -f "$PLIST"
   echo "已卸载。代码克隆、任务数据与配置文件保留在 ${HOME_DIR}，日志在 ${LOG_DIR}（可手动删除）"

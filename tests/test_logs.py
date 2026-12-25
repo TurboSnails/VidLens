@@ -7,9 +7,11 @@ import re
 import socket
 import sys
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 
+from vidlens.config import Settings
 from vidlens.logs import setup_logging
 
 
@@ -262,18 +264,24 @@ def test_writes_failures_and_other_reads_kept(method: str, path: str, status: in
     assert _access(method, path, status)
 
 
-def test_main_sets_up_logging_before_serving(monkeypatch: pytest.MonkeyPatch) -> None:
-    import uvicorn
-
-    from vidlens.__main__ import main
+def test_main_sets_up_logging_and_locks_before_serving(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """绑定端口、恢复任务都在 serve 里：此前必须已配好日志并独占数据目录。"""
+    from vidlens import __main__ as entry
+    from vidlens.instance_lock import DataDirInUseError, lock_data_dir
 
     seen: list[int] = []
-    monkeypatch.setattr("vidlens.api.app.create_app", lambda settings: None)
-    monkeypatch.setattr(
-        uvicorn, "run", lambda *a, **k: seen.append(len(logging.getLogger("vidlens").handlers))
-    )
 
-    main(["--port", "1"])
+    def serve(settings: Settings) -> None:
+        seen.append(len(logging.getLogger("vidlens").handlers))
+        with pytest.raises(DataDirInUseError), lock_data_dir(settings.data_dir):
+            pass
+
+    monkeypatch.setenv("VIDLENS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(entry, "serve", serve)
+
+    entry.main(["--port", "1"])
 
     assert seen == [1]
 

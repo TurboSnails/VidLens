@@ -84,6 +84,7 @@ def _make_client(
         manager=manager,
         exporter=_FakeExporter(),  # type: ignore[arg-type]
         _extra_allowed_hosts=extra_hosts,
+        _local_server=("testserver", 80),
     )
     return TestClient(app, raise_server_exceptions=False)
 
