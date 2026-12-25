@@ -6,7 +6,7 @@
 // ── 错误码友好提示 ────────────────────────────────────────────────────
 const ERROR_MESSAGES = {
   INVALID_INPUT: "输入格式无效，请粘贴有效的视频链接",
-  UNSUPPORTED_URL: "不支持该链接，目前仅支持 YouTube、X（Twitter）、抖音和 B 站视频",
+  UNSUPPORTED_URL: "不支持该链接，目前仅支持 YouTube、X（Twitter）、抖音、B 站和微信视频号",
   PLATFORM_NOT_SUPPORTED_YET: "该平台暂不支持，敬请期待",
   NOT_FOUND: "任务不存在",
   INVALID_STATE: "当前状态不允许此操作",
@@ -457,6 +457,20 @@ async function refreshDetail(jobId) {
     providerEl.className = "detail-provider";
     providerEl.textContent = `分析模型：${providerName(job.llm_provider)}`;
     info.appendChild(providerEl);
+  }
+
+  // 视频号视频无法下载，实际分析的是 B 站同款：说明来源，便于核对是不是同一条
+  if (job.platform === "weixin_channels" && job.meta?.url?.startsWith("https://www.bilibili.com/")) {
+    const sourceEl = document.createElement("p");
+    sourceEl.className = "detail-provider";
+    sourceEl.append("视频来源：B 站上同一作者的同款视频 ");
+    const link = document.createElement("a");
+    link.href = job.meta.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "打开核对";
+    sourceEl.appendChild(link);
+    info.appendChild(sourceEl);
   }
 
   if (job.stage_message && (job.status === "running" || job.status === "queued")) {

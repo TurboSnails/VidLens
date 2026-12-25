@@ -20,15 +20,22 @@ class Platform(StrEnum):
     X = "x"
     DOUYIN = "douyin"
     BILIBILI = "bilibili"
-    # 已知但暂未支持
+    # 视频本身无法下载，改用 B 站上同作者的同款视频
     WEIXIN_CHANNELS = "weixin_channels"
+    # 已知但暂未支持
     XIAOHONGSHU = "xiaohongshu"
     # 用户上传的本地视频文件（不属于链接解析白名单）
     LOCAL = "local"
 
 
 SUPPORTED_PLATFORMS: frozenset[Platform] = frozenset(
-    {Platform.YOUTUBE, Platform.X, Platform.DOUYIN, Platform.BILIBILI}
+    {
+        Platform.YOUTUBE,
+        Platform.X,
+        Platform.DOUYIN,
+        Platform.BILIBILI,
+        Platform.WEIXIN_CHANNELS,
+    }
 )
 
 PLATFORM_NAMES: dict[Platform, str] = {
