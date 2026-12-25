@@ -17,7 +17,6 @@ import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
-from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -34,7 +33,6 @@ from vidlens.models import (
     VideoMeta,
 )
 from vidlens.sources.base import register
-from vidlens.sources.bilibili import canonical_video_url
 from vidlens.stages import VideoSource
 
 _SHARE_HOST = "weixin.qq.com"
@@ -54,16 +52,28 @@ _UA = (
 )
 _TIMEOUT_S = 15.0
 
-# 搜索词长度上限；标题过长时 B 站搜索反而搜不到
+# 搜索词长度上限；标题过长时 B 站搜索反而搜不到。只用于搜索，不用于比对
 _MAX_KEYWORD = 60
-# 两边发布时间最多相差的天数：同作者的系列视频标题相近，靠它排除旧的一期
-_MAX_DATE_GAP_S = 30 * 24 * 3600
-# 一方完整包含另一方时，较短一方至少要有的字数
-_MIN_CONTAINED = 6
-_MIN_SIMILARITY = 0.8
 
-_HASHTAG_RE = re.compile(r"[#＃][^\s#＃]+")
+# 比对规则。同一作者常发标题相近的系列视频，因此只认「完全相同」或「一方多出几个字」，
+# 不用相似度：只差一两个字的标题（广州 / 杭州、上 / 下）往往是不同的视频
+_DAY_S = 24 * 3600
+_MIN_TITLE = 6  # 标题至少要有的字数
+_LONG_TITLE = 16  # 达到这个字数且完全相同时，很难是巧合，允许发布时间差得久一些
+_MIN_CONTAINED = 8  # 一方包含另一方时，较短一方至少要有的字数
+_MIN_CONTAINED_RATIO = 0.6
+_LONG_GAP_S = 30 * _DAY_S
+_SHORT_GAP_S = 3 * _DAY_S
+_SAME_DAY_GAP_S = _DAY_S
+
+# 紧跟在英文或数字后的 # 不是话题（如 C#）
+_HASHTAG_RE = re.compile(r"(?<![A-Za-z0-9])[#＃][^\s#＃]+")
 _MENTION_RE = re.compile(r"[@＠][^\s@＠#＃]+")
+# 多出来的部分含有这些内容时，多半是同系列的另一条
+_EPISODE_RE = re.compile(
+    r"[0-9零一二三四五六七八九十百千两上中下前后终续]|番外|花絮|预告|完结|(?<![a-z])[ivx]+(?![a-z])"
+)
+_BVID_RE = re.compile(r"BV[0-9A-Za-z]{10}")
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -117,70 +127,82 @@ register(weixin_channels_handler)
 # ── 比对（纯函数）─────────────────────────────────────────────────────
 
 
-def _clean(text: str) -> str:
-    """去掉话题标签与 @ 提及，折叠空白。"""
-    return " ".join(_MENTION_RE.sub(" ", _HASHTAG_RE.sub(" ", text)).split())
-
-
-def search_keyword(description: str) -> str:
-    """从视频号文案取出搜索词：首个有正文的行；只有话题标签时用标签文字。"""
-    for line in description.splitlines():
-        cleaned = _clean(line)
-        if cleaned:
-            return cleaned[:_MAX_KEYWORD]
-    return " ".join(re.sub(r"[#＃@＠]", " ", description).split())[:_MAX_KEYWORD]
-
-
 def _normalize(text: str) -> str:
     """只留文字与数字，忽略大小写、全半角与标点差异。"""
     folded = unicodedata.normalize("NFKC", text).casefold()
     return "".join(ch for ch in folded if ch.isalnum())
 
 
-def _numbers(text: str) -> set[str]:
-    return set(re.findall(r"\d+", unicodedata.normalize("NFKC", text)))
+def _strip_tags(line: str) -> str:
+    """去掉话题标签与 @ 提及，折叠空白。"""
+    return " ".join(_MENTION_RE.sub(" ", _HASHTAG_RE.sub(" ", line)).split())
 
 
-def _similarity(title: str, description: str) -> float:
-    """标题与文案的相似度（0–1）。文案常比标题长，因此也与等长的开头比较。"""
+def _drop_symbols(line: str) -> str:
+    """只去掉 # 和 @ 符号，保留后面的文字。"""
+    return " ".join(re.sub(r"[#＃@＠]", " ", line).split())
+
+
+def _title_line(description: str) -> str:
+    """文案中充当标题的一行：首个去掉标签后仍有文字的行；都没有时取首个有文字的行。"""
+    lines = [line for line in description.splitlines() if _normalize(line)]
+    return next((x for x in lines if _normalize(_strip_tags(x))), lines[0] if lines else "")
+
+
+def search_keyword(description: str) -> str:
+    """从视频号文案取出搜索词；没有文字时为空。"""
+    line = _title_line(description)
+    keyword = _strip_tags(line)
+    if len(_normalize(keyword)) < _MIN_TITLE:
+        # @ 或 # 与正文连写时，去掉标签会连正文一起去掉
+        keyword = _drop_symbols(line)
+    return keyword[:_MAX_KEYWORD]
+
+
+def _allowed_gap(title: str, description: str) -> tuple[int, int] | None:
+    """两边是否像同一条，返回 (档次, 允许的发布时间差)；档次越小越可靠，不像时为 None。"""
     a = _normalize(title)
-    if not a:
-        return 0.0
-    best = 0.0
-    for text in (search_keyword(description), _clean(description)):
-        b = _normalize(text)
-        if not b:
-            continue
-        shorter, longer = sorted((a, b), key=len)
-        if a == b or (len(shorter) >= _MIN_CONTAINED and shorter in longer):
-            return 1.0
-        for other in (b, b[: len(a)]):
-            best = max(best, SequenceMatcher(None, a, other, autojunk=False).ratio())
-    return best
+    line = _title_line(description)
+    b = _normalize(_strip_tags(line))
+    if len(a) < _MIN_TITLE:
+        return None
+    if a in (b, _normalize(_drop_symbols(line))):
+        return 0, _LONG_GAP_S if len(a) >= _LONG_TITLE else _SHORT_GAP_S
+
+    shorter, longer = sorted((a, b), key=len)
+    if len(shorter) < max(_MIN_CONTAINED, _MIN_CONTAINED_RATIO * len(longer)):
+        return None
+    if shorter not in longer:
+        return None
+    if shorter == b and _MENTION_RE.search(line):
+        # 文案的标题可能被 @ 截断，多出来的部分无从核对
+        return None
+    if _EPISODE_RE.search(longer.replace(shorter, " ", 1)):
+        return None
+    return 1, _SHORT_GAP_S
 
 
 def pick_match(post: ChannelsPost, candidates: list[Candidate]) -> Candidate | None:
-    """选出与视频号是同一条的视频：作者同名、标题相近、发布时间接近；没有把握时返回 None。"""
+    """选出与视频号是同一条的视频；没有把握时返回 None，不猜。
+
+    须同时满足：作者同名、标题相同（或只多出几个与期数无关的字）、发布时间接近。
+    """
     author = _normalize(post.author)
-    if not author:
+    if not author or post.created_at is None:
         return None
-    scored: list[tuple[float, float, Candidate]] = []
+    matches: list[tuple[int, int, Candidate]] = []
     for item in candidates:
-        if _normalize(item.author) != author:
+        if _normalize(item.author) != author or item.published_at is None:
             continue
-        # 标题里的数字文案中没有：多半是同系列的另一期
-        if not _numbers(item.title) <= _numbers(post.description):
-            continue
-        if post.created_at is None or item.published_at is None:
-            gap = float(_MAX_DATE_GAP_S)
-        else:
-            gap = float(abs(item.published_at - post.created_at))
-            if gap > _MAX_DATE_GAP_S:
-                continue
-        score = _similarity(item.title, post.description)
-        if score >= _MIN_SIMILARITY:
-            scored.append((-score, gap, item))
-    return min(scored, key=lambda s: s[:2])[2] if scored else None
+        rule = _allowed_gap(item.title, post.description)
+        gap = abs(item.published_at - post.created_at)
+        if rule is not None and gap <= rule[1]:
+            matches.append((rule[0], gap, item))
+    best = [m for m in matches if m[0] == min(x[0] for x in matches)]
+    if len(best) > 1:
+        # 同一标题发了多条：只有恰好一条在同一天前后发布时才能确定
+        best = [m for m in best if m[1] <= _SAME_DAY_GAP_S]
+    return best[0][2] if len(best) == 1 else None
 
 
 # ── 网络 ──────────────────────────────────────────────────────────────
@@ -224,15 +246,19 @@ def fetch_post(client: httpx.Client, share_url: str) -> ChannelsPost:
         raise VidLensError(ErrorCode.DOWNLOAD_FAILED, "连接微信失败，请检查网络后重试。") from exc
     if not resp.is_success:
         raise changed
-    data = _json_object(resp, changed).get("data")
-    if not isinstance(data, dict):
+    payload = _json_object(resp, changed)
+    data = payload.get("data")
+    if payload.get("errCode") != 0 or not isinstance(data, dict):
         raise changed
     author_info, feed = data.get("authorInfo"), data.get("feedInfo")
     author = author_info.get("nickname") if isinstance(author_info, dict) else None
-    if not isinstance(feed, dict) or not isinstance(author, str) or not author.strip():
+    if feed is None and isinstance(data.get("errMsg"), dict):
+        # 链接无效或作品不可见时，只返回 errMsg（如「此内容暂时无法播放」）
         raise VidLensError(
             ErrorCode.VIDEO_UNAVAILABLE, "该视频号链接无效、已过期，或视频已被删除。"
         )
+    if not isinstance(feed, dict) or not isinstance(author, str) or not author.strip():
+        raise changed
     if feed.get("picInfo"):
         raise VidLensError(ErrorCode.NO_VIDEO, "该视频号作品是图文，暂只支持视频作品。")
     description = feed.get("description")
@@ -266,17 +292,24 @@ def search_bilibili(client: httpx.Client, keyword: str) -> list[Candidate]:
     if payload.get("code") != 0 or not isinstance(data, dict) or "v_voucher" in data:
         raise failed
 
+    results = data.get("result")
+    if results is None and data.get("numResults") == 0:
+        return []
+    if not isinstance(results, list):
+        raise failed
+
     candidates: list[Candidate] = []
-    for item in data.get("result") or []:
+    for item in results:
         if not isinstance(item, dict):
             continue
-        url = canonical_video_url(f"https://www.bilibili.com/video/{item.get('bvid')}")
-        title, author = item.get("title"), item.get("author")
-        if url is None or not isinstance(title, str) or not isinstance(author, str):
+        bvid, title, author = item.get("bvid"), item.get("title"), item.get("author")
+        if not (isinstance(bvid, str) and isinstance(title, str) and isinstance(author, str)):
+            continue
+        if not _BVID_RE.fullmatch(bvid):
             continue
         candidates.append(
             Candidate(
-                url=url,
+                url=f"https://www.bilibili.com/video/{bvid}",
                 title=html.unescape(_TAG_RE.sub("", title)),
                 author=html.unescape(author),
                 published_at=_int_or_none(item.get("pubdate")),
@@ -300,13 +333,19 @@ class WeixinChannelsSource:
         with self._client_factory() as client:
             post = fetch_post(client, link.url)
             keyword = search_keyword(post.description)
-            match = pick_match(post, search_bilibili(client, keyword)) if keyword else None
+            if not keyword:
+                raise VidLensError(
+                    ErrorCode.NO_VIDEO,
+                    "这条视频号没有标题，无法查找同款视频。可以把视频文件或录屏拖到上传区域来分析。",
+                )
+            match = pick_match(post, search_bilibili(client, keyword))
         if match is None:
+            # 日志只写首行：标题与作者放在后面几行，不进日志
             raise VidLensError(
                 ErrorCode.NO_VIDEO,
-                f"视频号的视频只能在微信里看，也没有在 B 站找到同一条"
-                f"（作者：{post.author}；标题：{keyword or '无'}）。"
-                "可以把视频文件或录屏拖到上传区域来分析。",
+                "视频号的视频只能在微信里看，也没有在 B 站找到同一条。"
+                "可以把视频文件或录屏拖到上传区域来分析。\n"
+                f"作者：{post.author}\n标题：{keyword}",
             )
         return self._bilibili.resolve(ResolvedLink(url=match.url, platform=Platform.BILIBILI))
 

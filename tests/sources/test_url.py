@@ -236,10 +236,9 @@ class TestUnsupportedKnownPlatforms:
         assert result.url == "https://www.douyin.com/video/7301234567890"
 
     def test_weixin_qq_non_channels_not_matched(self) -> None:
-        """Issue 1: weixin.qq.com（非 channels 子域）不属于微信视频号"""
+        """weixin.qq.com 下只有视频号分享链接（/sph/<编号>）受支持"""
         with pytest.raises(VidLensError) as exc_info:
             parse_input("https://weixin.qq.com/some/path")
-        # 不是视频号，但仍是未知域名 → UNSUPPORTED_URL（不是 PLATFORM_NOT_SUPPORTED_YET）
         assert exc_info.value.code == ErrorCode.UNSUPPORTED_URL
 
     def test_evil_douyin_not_matched(self) -> None:
