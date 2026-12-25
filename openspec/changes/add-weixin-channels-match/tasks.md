@@ -11,5 +11,5 @@
 
 ## 2. 验证
 
-- [ ] 2.1 [infra] 门禁：ruff、format、mypy、pytest、`node --check`、`openspec validate --strict`。依赖：1.1、1.2。
-- [ ] 2.2 [infra] 独立审查、CI、真实链接完整走通；写 `verification.md`。依赖：2.1。
+- [x] 2.1 [infra] 门禁：ruff、format、mypy、pytest、`node --check`、`openspec validate --strict`。依赖：1.1、1.2。
+- [x] 2.2 [infra] 独立审查、CI、真实链接完整走通；写 `verification.md`。依赖：2.1。

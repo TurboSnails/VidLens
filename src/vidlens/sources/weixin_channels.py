@@ -55,23 +55,22 @@ _TIMEOUT_S = 15.0
 # 搜索词长度上限；标题过长时 B 站搜索反而搜不到。只用于搜索，不用于比对
 _MAX_KEYWORD = 60
 
-# 比对规则。同一作者常发标题相近的系列视频，因此只认「完全相同」或「一方多出几个字」，
-# 不用相似度：只差一两个字的标题（广州 / 杭州、上 / 下）往往是不同的视频
-_DAY_S = 24 * 3600
+# 比对规则。同一作者常发标题相近的系列视频，因此只认标题完全相同：
+# 只差几个字的标题（广州 / 杭州、上 / 下、多个副标题）往往是不同的视频
 _MIN_TITLE = 6  # 标题至少要有的字数
-_LONG_TITLE = 16  # 达到这个字数且完全相同时，很难是巧合，允许发布时间差得久一些
-_MIN_CONTAINED = 8  # 一方包含另一方时，较短一方至少要有的字数
-_MIN_CONTAINED_RATIO = 0.6
-_LONG_GAP_S = 30 * _DAY_S
-_SHORT_GAP_S = 3 * _DAY_S
-_SAME_DAY_GAP_S = _DAY_S
+_DAY_S = 24 * 3600
+_MAX_GAP_S = 3 * _DAY_S  # 两边发布时间最多相差多久
+_REPEATED_GAP_S = _DAY_S  # 作者有多条同标题视频时，最多相差多久
 
 # 紧跟在英文或数字后的 # 不是话题（如 C#）
-_HASHTAG_RE = re.compile(r"(?<![A-Za-z0-9])[#＃][^\s#＃]+")
+_HASH = r"(?<![A-Za-z0-9])[#＃]"
+_HASHTAG_RE = re.compile(_HASH + r"[^\s#＃]+")
 _MENTION_RE = re.compile(r"[@＠][^\s@＠#＃]+")
-# 多出来的部分含有这些内容时，多半是同系列的另一条
+_SYMBOL_RE = re.compile(_HASH + r"|[@＠]")
+# 期数字样；写在标签或正文里、标题却没有时，说明标题不足以区分是哪一条
 _EPISODE_RE = re.compile(
-    r"[0-9零一二三四五六七八九十百千两上中下前后终续]|番外|花絮|预告|完结|(?<![a-z])[ivx]+(?![a-z])"
+    r"第?[0-9零一二三四五六七八九十百]+[期集话回季章弹]"
+    r"|[上中下][集篇部]|\([上中下终]\)|(?:ep|vol|part)[. ]?[0-9]+"
 )
 _BVID_RE = re.compile(r"BV[0-9A-Za-z]{10}")
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -83,7 +82,7 @@ class ChannelsPost:
 
     author: str
     description: str
-    created_at: int | None
+    created_at: int
 
 
 @dataclass(frozen=True)
@@ -127,20 +126,35 @@ register(weixin_channels_handler)
 # ── 比对（纯函数）─────────────────────────────────────────────────────
 
 
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
 def _normalize(text: str) -> str:
-    """只留文字与数字，忽略大小写、全半角与标点差异。"""
-    folded = unicodedata.normalize("NFKC", text).casefold()
-    return "".join(ch for ch in folded if ch.isalnum())
+    """忽略大小写、全半角、空白与标点差异；会改变含义的符号保留（1.5、1-2、C++、C#）。"""
+    folded = _fold(text)
+    kept: list[str] = []
+    for i, ch in enumerate(folded):
+        before, after = folded[i - 1 : i], folded[i + 1 : i + 2]
+        between_digits = before.isdigit() and after.isdigit()
+        after_latin = before.isascii() and (before.isalpha() or before == "+")
+        if ch.isalnum() or (ch in ".-" and between_digits) or (ch in "+#" and after_latin):
+            kept.append(ch)
+    return "".join(kept)
+
+
+def _episodes(text: str) -> set[str]:
+    return set(_EPISODE_RE.findall(_fold(text)))
 
 
 def _strip_tags(line: str) -> str:
-    """去掉话题标签与 @ 提及，折叠空白。"""
-    return " ".join(_MENTION_RE.sub(" ", _HASHTAG_RE.sub(" ", line)).split())
+    """去掉 @ 提及与话题标签，折叠空白。"""
+    return " ".join(_HASHTAG_RE.sub(" ", _MENTION_RE.sub(" ", line)).split())
 
 
 def _drop_symbols(line: str) -> str:
-    """只去掉 # 和 @ 符号，保留后面的文字。"""
-    return " ".join(re.sub(r"[#＃@＠]", " ", line).split())
+    """只去掉话题和提及的符号，保留后面的文字。"""
+    return " ".join(_SYMBOL_RE.sub(" ", line).split())
 
 
 def _title_line(description: str) -> str:
@@ -159,50 +173,38 @@ def search_keyword(description: str) -> str:
     return keyword[:_MAX_KEYWORD]
 
 
-def _allowed_gap(title: str, description: str) -> tuple[int, int] | None:
-    """两边是否像同一条，返回 (档次, 允许的发布时间差)；档次越小越可靠，不像时为 None。"""
-    a = _normalize(title)
+def _same_title(title: str, description: str) -> bool:
+    """B 站标题与文案的标题行是否相同（文案可以多出标签、提及和后续正文）。"""
+    normalized = _normalize(title)
+    if len(normalized) < _MIN_TITLE:
+        return False
     line = _title_line(description)
-    b = _normalize(_strip_tags(line))
-    if len(a) < _MIN_TITLE:
-        return None
-    if a in (b, _normalize(_drop_symbols(line))):
-        return 0, _LONG_GAP_S if len(a) >= _LONG_TITLE else _SHORT_GAP_S
-
-    shorter, longer = sorted((a, b), key=len)
-    if len(shorter) < max(_MIN_CONTAINED, _MIN_CONTAINED_RATIO * len(longer)):
-        return None
-    if shorter not in longer:
-        return None
-    if shorter == b and _MENTION_RE.search(line):
-        # 文案的标题可能被 @ 截断，多出来的部分无从核对
-        return None
-    if _EPISODE_RE.search(longer.replace(shorter, " ", 1)):
-        return None
-    return 1, _SHORT_GAP_S
+    if normalized not in (_normalize(_strip_tags(line)), _normalize(_drop_symbols(line))):
+        return False
+    return _episodes(description) <= _episodes(title)
 
 
 def pick_match(post: ChannelsPost, candidates: list[Candidate]) -> Candidate | None:
-    """选出与视频号是同一条的视频；没有把握时返回 None，不猜。
+    """选出与视频号是同一条的视频：作者同名、标题相同、发布时间接近。
 
-    须同时满足：作者同名、标题相同（或只多出几个与期数无关的字）、发布时间接近。
+    没有把握时返回 None，不猜。
     """
     author = _normalize(post.author)
-    if not author or post.created_at is None:
+    if not author:
         return None
-    matches: list[tuple[int, int, Candidate]] = []
-    for item in candidates:
-        if _normalize(item.author) != author or item.published_at is None:
-            continue
-        rule = _allowed_gap(item.title, post.description)
-        gap = abs(item.published_at - post.created_at)
-        if rule is not None and gap <= rule[1]:
-            matches.append((rule[0], gap, item))
-    best = [m for m in matches if m[0] == min(x[0] for x in matches)]
-    if len(best) > 1:
-        # 同一标题发了多条：只有恰好一条在同一天前后发布时才能确定
-        best = [m for m in best if m[1] <= _SAME_DAY_GAP_S]
-    return best[0][2] if len(best) == 1 else None
+    # 按链接去重；先数同标题的有几条，再看发布时间
+    same = {
+        item.url: item
+        for item in candidates
+        if _normalize(item.author) == author and _same_title(item.title, post.description)
+    }
+    limit = _MAX_GAP_S if len(same) == 1 else _REPEATED_GAP_S
+    close = [
+        item
+        for item in same.values()
+        if item.published_at is not None and abs(item.published_at - post.created_at) <= limit
+    ]
+    return close[0] if len(close) == 1 else None
 
 
 # ── 网络 ──────────────────────────────────────────────────────────────
@@ -259,14 +261,12 @@ def fetch_post(client: httpx.Client, share_url: str) -> ChannelsPost:
         )
     if not isinstance(feed, dict) or not isinstance(author, str) or not author.strip():
         raise changed
+    description, created_at = feed.get("description"), _int_or_none(feed.get("createtime"))
     if feed.get("picInfo"):
         raise VidLensError(ErrorCode.NO_VIDEO, "该视频号作品是图文，暂只支持视频作品。")
-    description = feed.get("description")
-    return ChannelsPost(
-        author=author.strip(),
-        description=description if isinstance(description, str) else "",
-        created_at=_int_or_none(feed.get("createtime")),
-    )
+    if not isinstance(description, str) or created_at is None:
+        raise changed
+    return ChannelsPost(author=author.strip(), description=description, created_at=created_at)
 
 
 def search_bilibili(client: httpx.Client, keyword: str) -> list[Candidate]:

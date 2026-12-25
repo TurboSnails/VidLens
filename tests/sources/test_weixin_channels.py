@@ -96,8 +96,8 @@ def test_search_keyword(description: str, expected: str) -> None:
 # ── 同款比对 ───────────────────────────────────────────────────────────
 
 
-def _post(description: str = DESC, created_at: int | None = T0) -> ChannelsPost:
-    return ChannelsPost(author=AUTHOR, description=description, created_at=created_at)
+def _post(description: str = DESC) -> ChannelsPost:
+    return ChannelsPost(author=AUTHOR, description=description, created_at=T0)
 
 
 def _candidate(
@@ -118,14 +118,17 @@ def _picked(description: str, title: str, days: float, author: str = AUTHOR) -> 
     ("description", "title", "days"),
     [
         pytest.param(DESC, TITLE, 0, id="标题相同"),
-        pytest.param(DESC, TITLE, 30, id="长标题相同，隔一段时间才发"),
-        pytest.param(DESC, TITLE, -30, id="B 站先发"),
+        pytest.param(DESC, TITLE, 3, id="晚三天"),
+        pytest.param(DESC, TITLE, -3, id="早三天"),
         pytest.param(DESC, f"【{TITLE.replace('，', '】', 1)}！", 0, id="只有标点不同"),
-        pytest.param("ＡＩ Agent 做皮具", "ai agent做皮具", 3, id="大小写与全半角"),
-        pytest.param("手工皮具的一天", "手工皮具的一天", 3, id="短标题相同且时间接近"),
+        pytest.param("ＡＩ Agent 做皮具", "ai agent做皮具", 0, id="大小写与全半角"),
         pytest.param("和@张三一起做手工皮具", "和张三一起做手工皮具", 0, id="@ 与正文连写"),
-        pytest.param("怎么挑选一块好皮子", "怎么挑选一块好皮子？干货分享", 3, id="B 站多几个字"),
-        pytest.param("怎么挑选一块好皮子，干货分享", "怎么挑选一块好皮子", 3, id="B 站少几个字"),
+        pytest.param("皮具-日记...与故事", "皮具日记与故事", 0, id="普通横线与省略号"),
+        pytest.param("日常做皮具啊", "日常做皮具啊", 0, id="六个字"),
+        pytest.param("皮具日记第三期 #手工", "皮具日记第三期", 0, id="两边都写了期数"),
+        pytest.param("卖出10,000件皮具", "卖出10000件皮具", 0, id="千分位"),
+        pytest.param("做皮具的日常@Some618#创业", "做皮具的日常", 0, id="提及后紧跟标签"),
+        pytest.param("C#入门教程十分钟上手", "C#入门教程，十分钟上手", 0, id="C#"),
     ],
 )
 def test_same_video_is_matched(description: str, title: str, days: float) -> None:
@@ -136,23 +139,24 @@ def test_same_video_is_matched(description: str, title: str, days: float) -> Non
     ("description", "title", "days"),
     [
         pytest.param(DESC, "今天聊聊怎么选咖啡豆", 0, id="标题无关"),
-        pytest.param(DESC, TITLE, 30.1, id="长标题相同但时间太远"),
-        pytest.param("手工皮具的一天", "手工皮具的一天", 3.1, id="短标题相同但时间不接近"),
-        pytest.param("日常做皮具", "日常做皮具", 0, id="标题太短"),
+        pytest.param(DESC, TITLE, 3.1, id="时间不接近"),
+        pytest.param("日常做皮具", "日常做皮具", 0, id="五个字"),
         pytest.param("！！", "！！", 0, id="没有文字"),
-        pytest.param("皮具创业第三期：开店选址", "皮具创业第二期：开店选址", 0, id="中文期数不同"),
-        pytest.param("手工皮具创业真实经历（下）", "手工皮具创业真实经历（上）", 0, id="上下集"),
-        pytest.param("手工皮具创业记第3期\n我们2个人", "手工皮具创业记第2期", 0, id="正文里的数字"),
-        pytest.param("手工皮具创业记第3期 @小王2", "手工皮具创业记第2期", 0, id="提及里的数字"),
-        pytest.param("手工皮具创业记 第3期", "手工皮具创业记", 0, id="B 站没写期数"),
-        pytest.param("手工皮具创业记录", "手工皮具创业记录 Ⅱ", 0, id="罗马数字"),
-        pytest.param("手工皮具创业记录", "手工皮具创业记录番外", 0, id="番外"),
-        pytest.param("手工皮具3个月收入复盘", "手工皮具收入复盘", 0, id="中间少了数字"),
-        pytest.param("广州手工皮具市场探店全记录", "杭州手工皮具市场探店全记录", 0, id="差一字"),
-        pytest.param("开店翻车了\n上次聊过手工皮具怎么定价", "手工皮具怎么定价", 0, id="正文提到"),
-        pytest.param("手工皮具日记本@小王开店啦", "手工皮具日记本：搬家", 0, id="标题被 @ 截断"),
-        pytest.param("手工皮具的一天", "手工皮具的一天，和客户吵了起来", 0, id="多出太多"),
-        pytest.param("怎么挑选一块好皮子", "怎么挑选一块好皮子干货分享", 3.1, id="时间不近"),
+        pytest.param("皮具创业第三期：开店选址", "皮具创业第二期：开店选址", 0, id="期数不同"),
+        pytest.param("皮具创业真实经历（下）", "皮具创业真实经历（上）", 0, id="上下集"),
+        pytest.param("广州皮具市场探店", "杭州皮具市场探店", 0, id="差一字"),
+        pytest.param("皮具创业记录", "皮具创业记录：搬家", 0, id="B 站多出副标题"),
+        pytest.param("皮具创业记录：开店", "皮具创业记录", 0, id="B 站少了副标题"),
+        pytest.param("皮具创业记录 #第三期", "皮具创业记录", 0, id="期数在标签里"),
+        pytest.param("皮具创业记录\n第3集 开店", "皮具创业记录", 0, id="期数在正文里"),
+        pytest.param("皮具创业记录 #下集", "皮具创业记录", 0, id="下集在标签里"),
+        pytest.param("皮具创业记录\n（下）", "皮具创业记录", 0, id="括号里的下"),
+        pytest.param("皮具创业记录 #EP3", "皮具创业记录", 0, id="英文期数"),
+        pytest.param("开店翻车了\n上次聊过皮具怎么定价", "皮具怎么定价", 0, id="正文提到"),
+        pytest.param("月入1.5万的皮具店", "月入15万的皮具店", 0, id="小数点"),
+        pytest.param("皮具教程1-2合辑", "皮具教程12合辑", 0, id="数字范围"),
+        pytest.param("C++入门教程十分钟", "C入门教程十分钟", 0, id="C++"),
+        pytest.param("C#入门教程十分钟", "C入门教程十分钟", 0, id="C#"),
         pytest.param(f"{'长' * 60}之开店篇", f"{'长' * 60}之倒闭篇", 0, id="只有结尾不同"),
     ],
 )
@@ -165,26 +169,35 @@ def test_other_authors_are_not_matched(author: str) -> None:
     assert not _picked(DESC, TITLE, 0, author=author)
 
 
+def _dated(name: str, days: float | None) -> Candidate:
+    published_at = None if days is None else T0 + int(days * DAY)
+    return _candidate(published_at=published_at, url=f"https://www.bilibili.com/video/{name}")
+
+
 def test_missing_publish_time_is_not_matched() -> None:
-    assert pick_match(_post(), [_candidate(published_at=None)]) is None
-    assert pick_match(_post(created_at=None), [_candidate()]) is None
+    assert pick_match(_post(), [_dated("a", None)]) is None
 
 
-def test_repeated_title_needs_exactly_one_from_the_same_day() -> None:
-    same_day = _candidate(published_at=T0 + DAY)
-    later = _candidate(published_at=T0 + 2 * DAY, url="https://www.bilibili.com/video/BV1later")
-    earlier = _candidate(published_at=T0 - 2 * DAY, url="https://www.bilibili.com/video/BV1early")
-    another = _candidate(published_at=T0, url="https://www.bilibili.com/video/BV1again")
+@pytest.mark.parametrize(
+    ("days", "expected"),
+    [
+        ([2, 1, -2], 1),
+        ([1.1, 30], None),
+        ([2, -5], None),
+        ([2, None], None),
+        ([0, 1], None),
+    ],
+)
+def test_repeated_title_needs_exactly_one_within_a_day(
+    days: list[float | None], expected: int | None
+) -> None:
+    candidates = [_dated(str(i), d) for i, d in enumerate(days)]
+    match = pick_match(_post(), candidates)
+    assert match == (None if expected is None else candidates[expected])
 
-    assert pick_match(_post(), [later, same_day, earlier]) == same_day
-    assert pick_match(_post(), [later, earlier]) is None
-    assert pick_match(_post(), [same_day, another]) is None
 
-
-def test_identical_title_beats_a_longer_one() -> None:
-    exact = _candidate(title="怎么挑选一块好皮子", published_at=T0 + DAY)
-    longer = _candidate(title="怎么挑选一块好皮子干货分享")
-    assert pick_match(_post("怎么挑选一块好皮子"), [longer, exact]) == exact
+def test_duplicate_results_count_once() -> None:
+    assert pick_match(_post(), [_dated("a", 2), _dated("a", 2)]) == _dated("a", 2)
 
 
 # ── 解析（假网络）──────────────────────────────────────────────────────
@@ -312,6 +325,8 @@ def test_post_without_text_is_not_searched() -> None:
             {"data": {"errMsg": {"type": 2, "title": "此内容暂时无法播放"}}, "errCode": 0},
             ErrorCode.VIDEO_UNAVAILABLE,
         ),
+        (_feed(createtime="x"), ErrorCode.DOWNLOAD_FAILED),
+        (_feed(description=None), ErrorCode.DOWNLOAD_FAILED),
         (_feed(picInfo=[{"url": "x"}]), ErrorCode.NO_VIDEO),
     ],
 )
