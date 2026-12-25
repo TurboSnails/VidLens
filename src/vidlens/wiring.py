@@ -15,6 +15,7 @@ from vidlens.report.markdown import MarkdownReportRenderer
 from vidlens.sources.local import LocalFileSource
 from vidlens.sources.routing import RoutingSource
 from vidlens.sources.url import parse_input
+from vidlens.sources.weixin_channels import WeixinChannelsSource
 from vidlens.sources.ytdlp import YtDlpSource
 from vidlens.stages import Analyzer, ReportExporter
 
@@ -30,6 +31,7 @@ def build_manager(settings: Settings) -> JobManager:
             Platform.X: ytdlp_source,
             Platform.DOUYIN: ytdlp_source,
             Platform.BILIBILI: ytdlp_source,
+            Platform.WEIXIN_CHANNELS: WeixinChannelsSource(ytdlp_source),
             Platform.LOCAL: local_source,
         }
     )

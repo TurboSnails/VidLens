@@ -11,6 +11,7 @@ from vidlens.report.markdown import MarkdownReportRenderer
 from vidlens.sources.local import LocalFileSource
 from vidlens.sources.routing import RoutingSource
 from vidlens.sources.url import parse_input
+from vidlens.sources.weixin_channels import WeixinChannelsSource
 from vidlens.sources.ytdlp import YtDlpSource
 from vidlens.wiring import build_exporter, build_manager
 
@@ -39,6 +40,14 @@ def test_build_manager_routing_has_youtube(tmp_path: Path) -> None:
     assert isinstance(routing, RoutingSource)
     assert Platform.YOUTUBE in routing._mapping
     assert isinstance(routing._mapping[Platform.YOUTUBE], YtDlpSource)
+
+
+def test_build_manager_routes_weixin_channels_to_bilibili(tmp_path: Path) -> None:
+    routing = build_manager(Settings(data_dir=tmp_path))._pipeline._source
+    assert isinstance(routing, RoutingSource)
+    source = routing._mapping[Platform.WEIXIN_CHANNELS]
+    assert isinstance(source, WeixinChannelsSource)
+    assert source._bilibili is routing._mapping[Platform.BILIBILI]
 
 
 def test_build_manager_wires_real_stages(tmp_path: Path) -> None:

@@ -471,7 +471,7 @@ body {
   color: var(--color-danger);
 }
 
-.detail-error p { margin: 0; }
+.detail-error p { margin: 0; white-space: pre-line; }
 
 .detail-actions {
   display: flex;

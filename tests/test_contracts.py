@@ -126,8 +126,7 @@ def test_douyin_platform_contract() -> None:
     assert Platform("douyin") is Platform.DOUYIN
     assert PLATFORM_NAMES[Platform.DOUYIN] == "抖音"
     assert Platform.DOUYIN in SUPPORTED_PLATFORMS
-    for p in (Platform.WEIXIN_CHANNELS, Platform.XIAOHONGSHU):
-        assert p not in SUPPORTED_PLATFORMS
+    assert Platform.XIAOHONGSHU not in SUPPORTED_PLATFORMS
 
 
 # ── add-bilibili 契约 ─────────────────────────────────────────────────

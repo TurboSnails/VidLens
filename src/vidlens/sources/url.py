@@ -10,6 +10,7 @@ import re
 
 import vidlens.sources.bilibili
 import vidlens.sources.douyin
+import vidlens.sources.weixin_channels
 import vidlens.sources.x
 
 # 注册平台处理器（side-effect import）
@@ -31,15 +32,16 @@ _TRAILING_PUNCT = re.compile(r"[)\]}>\"'.,:;!?]+$")
 # 已知未支持平台：(基础域名, Platform)
 # 匹配规则：host == 基础域名  OR  host.endswith('.' + 基础域名)
 # 覆盖子域（m.bilibili.com 等），同时不误判 evil-bilibili.com。
-# 微信视频号只限 channels.weixin.qq.com 及其子域（不要把整个 weixin.qq.com 当视频号）。
-# 注意：抖音、B 站已移至受支持平台，不再在此列出。
+# 注意：抖音、B 站、视频号已移至受支持平台，不再在此列出。
 _UNSUPPORTED_BASE_DOMAINS: list[tuple[str, Platform]] = [
-    # 微信视频号（精确：channels.weixin.qq.com，不含 weixin.qq.com）
-    ("channels.weixin.qq.com", Platform.WEIXIN_CHANNELS),
     # 小红书
     ("xiaohongshu.com", Platform.XIAOHONGSHU),
     ("xhslink.com", Platform.XIAOHONGSHU),
 ]
+
+
+# 主机本身受支持、但子域属于其他产品（如公众号 mp.weixin.qq.com）的域名：子域按未知网站处理
+_SHARED_DOMAINS: frozenset[str] = frozenset({"weixin.qq.com"})
 
 
 def _match_unsupported(host: str) -> Platform | None:
@@ -55,7 +57,7 @@ def _is_subdomain_of_known_handler(host: str) -> bool:
 
     用于拦截受支持平台的不支持子域（如 live.douyin.com），给出「只支持单个视频」的提示。
     """
-    return any(host.endswith("." + domain) for domain in all_known_domains())
+    return any(host.endswith("." + domain) for domain in all_known_domains() - _SHARED_DOMAINS)
 
 
 def _extract_urls(text: str) -> list[str]:
@@ -143,7 +145,7 @@ def parse_input(text: str) -> ResolvedLink:
     if first_unknown_url is not None:
         raise VidLensError(
             ErrorCode.UNSUPPORTED_URL,
-            "该链接所属平台暂不支持，目前仅支持 YouTube、X（Twitter）、抖音和 B 站视频。",
+            "该链接所属平台暂不支持，目前仅支持 YouTube、X（Twitter）、抖音、B 站和微信视频号。",
         )
 
     # 不应到达，但防御性处理
