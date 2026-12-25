@@ -68,9 +68,11 @@ _HASHTAG_RE = re.compile(_HASH + r"[^\s#＃]+")
 _MENTION_RE = re.compile(r"[@＠][^\s@＠#＃]+")
 _SYMBOL_RE = re.compile(_HASH + r"|[@＠]")
 # 期数字样；写在标签或正文里、标题却没有时，说明标题不足以区分是哪一条
+_NUMBER = "[0-9零一二三四五六七八九十百]+"
 _EPISODE_RE = re.compile(
-    r"第?[0-9零一二三四五六七八九十百]+[期集话回季章弹]"
-    r"|[上中下][集篇部]|\([上中下终]\)|(?:ep|vol|part)[. ]?[0-9]+"
+    # 天、部、节、篇等单位前有「第」才算，避免误认「用了3天」
+    rf"第{_NUMBER}[期集话回季章弹课讲节天部篇]|{_NUMBER}[期集话回季章弹课讲]"
+    r"|[上中下][集篇部]|\([上中下终]\)|终章|大结局|(?:ep|vol|part|day)[. ]?[0-9]+"
 )
 _BVID_RE = re.compile(r"BV[0-9A-Za-z]{10}")
 _TAG_RE = re.compile(r"<[^>]+>")

@@ -164,6 +164,22 @@ def test_different_video_is_not_matched(description: str, title: str, days: floa
     assert not _picked(description, title, days)
 
 
+@pytest.mark.parametrize(
+    "episode",
+    [
+        *(f"第三{unit}" for unit in "期集话回季章弹课讲节天部篇"),
+        *(f"3{unit}" for unit in "期集话回季章弹课讲"),
+        *("上集", "中篇", "下部", "（终）", "终章", "大结局", "EP3", "Vol.3", "part 3", "Day3"),
+    ],
+)
+def test_episode_missing_from_the_title_is_not_matched(episode: str) -> None:
+    assert not _picked(f"皮具创业记录\n{episode}", "皮具创业记录", 0)
+
+
+def test_plain_numbers_in_the_text_do_not_prevent_a_match() -> None:
+    assert _picked("皮具创业记录\n用了3天，做了2部分", "皮具创业记录", 0)
+
+
 @pytest.mark.parametrize("author", ["搬运工", f"{AUTHOR}粉丝"])
 def test_other_authors_are_not_matched(author: str) -> None:
     assert not _picked(DESC, TITLE, 0, author=author)
